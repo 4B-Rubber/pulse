@@ -712,6 +712,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     size_t versions_removed = 0;
     auto clean_versions = [&](const wchar_t* name, auto cleanup) {
         DialogCleanupReport cleanup_report;
+        bool ended_old_hosts = false;
         do {
             cleanup_report = cleanup(app, false, static_cast<bool>(cb.cleanup_locked));
             versions_removed += cleanup_report.deleted_directories.size();
