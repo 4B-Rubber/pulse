@@ -164,8 +164,13 @@ const wchar_t* SettingsController::PageName(int page) noexcept {
 
 void SettingsController::SelectPage(int page) noexcept {
     CancelGlobalSearchHotkeyCapture();
-    page_ = std::clamp(page, 0, ui::kSettingsPageUiLayout);
-    scroll_ = 0.0f;
+    // Each page comes back where it was left: closing settings (its button,
+    // Ctrl+,) or visiting another page no longer jumps back to the top.
+    const int next = std::clamp(page, 0, ui::kSettingsPageUiLayout);
+    constexpr int kPages = static_cast<int>(sizeof(page_scroll_) / sizeof(page_scroll_[0]));
+    if (page_ >= 0 && page_ < kPages) page_scroll_[page_] = scroll_;
+    if (next != page_) scroll_ = next < kPages ? page_scroll_[next] : 0.0f;
+    page_ = next;
     packs_checked_ = 0;  // re-read the packs when their page opens
 }
 
@@ -852,6 +857,12 @@ void SettingsController::RowHeight(int index) {
         SaveAndApply(SettingsEffect::RowHeight);
 }
 
+void SettingsController::FolderCardPreset(int index) {
+    if (index < 0 || index > 7 || prefs_->folder_card_preset == index) return;
+    prefs_->folder_card_preset = index;
+    SaveAndApply(SettingsEffect::ListStyle);
+}
+
 void SettingsController::FolderSort(int index) {
     static constexpr int values[] = {0, 1, 2};
     if (prefs_ && SelectValue(index, values, prefs_->folder_sort_mode))
@@ -1131,6 +1142,16 @@ bool SettingsController::SliderValue(int which, int value) {
         prefs_->frame_transparency = value;
         return true;
     }
+    if (which == 6) {
+        // 卡片式文件夹 › 玻璃: live on the cards; snaps to 标准 (55) unless Shift is held.
+        if (!prefs_) return false;
+        value = std::clamp(value, 0, 100);
+        if (GetKeyState(VK_SHIFT) >= 0 && std::abs(value - 55) <= 2) value = 55;
+        if (prefs_->folder_card_glass == value) return false;
+        prefs_->folder_card_glass = value;
+        Apply(SettingsEffect::ListStyle);
+        return true;
+    }
     if (!prefs_ || which < 0 || which > 1) return false;
     const bool snap = GetKeyState(VK_SHIFT) >= 0;
     int& target = which == 0 ? prefs_->wallpaper_look : prefs_->wallpaper_blur;
@@ -1222,13 +1243,12 @@ bool SettingsController::CaptureGlobalSearchHotkey(uint32_t key, uint32_t modifi
     const auto previous_key = prefs_->global_search_key;
     Keymap keymap = Keymap::FromPrefs(prefs_->shortcuts);
     keymap.SetGlobalHotkey({static_cast<uint8_t>(previous_modifiers), static_cast<uint16_t>(previous_key)},
-                           prefs_->global_search_enabled);
+                          prefs_->global_search_enabled);
     const KeyChord chord{static_cast<uint8_t>(modifiers), static_cast<uint16_t>(key)};
     const auto verdict = CheckChord(keymap, KeyAction::GlobalSearch, chord, {});
     if (verdict.issue == ChordIssue::Duplicate || verdict.issue == ChordIssue::DuplicateFixed) {
-        global_search_error_ = FormatChord(chord) + l10n::Get(l10n::StringId::IsUsedBy) + L" \u201C" +
-            std::wstring(ActionName(verdict.other.action)) + L"\u201D " +
-            l10n::Get(l10n::StringId::Text2927);
+        global_search_error_ = FormatChord(chord) + l10n::Get(l10n::StringId::IsUsedBy) +
+            L" \u201C" + ActionName(verdict.other.action) + L"\u201D " + l10n::Get(l10n::StringId::Text2927);
         return true;
     }
     if (verdict.level == ChordLevel::Block) {
@@ -1460,6 +1480,9 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 18) {
         prefs_->list_zebra_rows = !prefs_->list_zebra_rows;
         SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 86) {
+        prefs_->recent_items_enabled = !prefs_->recent_items_enabled;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 19) {
         prefs_->list_size_bar = !prefs_->list_size_bar;
         SaveAndApply(SettingsEffect::ListStyle);
@@ -1471,6 +1494,18 @@ void SettingsController::ToggleUi(int index) {
         SaveAndApply(SettingsEffect::ListStyle);
     } else if (index == 34) {
         prefs_->list_thumbnail_badges = !prefs_->list_thumbnail_badges;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 87) {
+        prefs_->folder_card_style = !prefs_->folder_card_style;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 88) {
+        prefs_->folder_card_photos = !prefs_->folder_card_photos;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 89) {
+        prefs_->folder_card_tags = !prefs_->folder_card_tags;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 90) {
+        prefs_->folder_card_fan = !prefs_->folder_card_fan;
         SaveAndApply(SettingsEffect::ListStyle);
     } else if (index == 80) {
         prefs_->media_columns = !prefs_->media_columns;
@@ -1490,7 +1525,7 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 83) {
         prefs_->shelf_auto_hide = !prefs_->shelf_auto_hide;
         SaveAndApply(SettingsEffect::None);
-    } else if (index == 86) {
+    } else if (index == 92) {
         prefs_->show_staging_tray = !prefs_->show_staging_tray;
         SaveAndApply(SettingsEffect::None);
     } else if (index == 24) {
@@ -1505,13 +1540,16 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 35) {
         prefs_->close_tab_on_double_click = !prefs_->close_tab_on_double_click;
         SaveAndApply(SettingsEffect::None);
+    } else if (index == 85) {
+        prefs_->sidebar_new_tab = !prefs_->sidebar_new_tab;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 32) {
         prefs_->confirm_recycle_delete = !prefs_->confirm_recycle_delete;
         SaveAndApply(SettingsEffect::None);
-    } else if (index == 87) {
+    } else if (index == 93) {
         prefs_->operation_progress_window = !prefs_->operation_progress_window;
         SaveAndApply(SettingsEffect::None);
-    } else if (index == 85) {
+    } else if (index == 91) {
         prefs_->compact_title_bar = !prefs_->compact_title_bar;
         SaveAndApply(SettingsEffect::TitleBarChrome);
     } else if (index == 27) {

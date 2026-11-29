@@ -613,6 +613,7 @@ void RememberPath(AppState& s, const std::wstring& path) {
 
 void RecordRecentOpen(AppState& s, const std::wstring& path,
                              app::PlaceItemKind kind) {
+    if (!s.appPrefs.recent_items_enabled) return;
     s.places.RecordRecent(path, kind);
 }
 // Drag spring-loading: how far the 800 ms rest on the folder row under the
@@ -3118,6 +3119,12 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_list_tag_names = s.appPrefs.list_tag_name_color;
     vm.settings_list_selection_outline = s.appPrefs.list_selection_outline;
     vm.settings_list_thumbnail_badges = s.appPrefs.list_thumbnail_badges;
+    vm.settings_folder_card_style = s.appPrefs.folder_card_style;
+    vm.settings_folder_card_preset = s.appPrefs.folder_card_preset;
+    vm.settings_folder_card_photos = s.appPrefs.folder_card_photos;
+    vm.settings_folder_card_tags = s.appPrefs.folder_card_tags;
+    vm.settings_folder_card_fan = s.appPrefs.folder_card_fan;
+    vm.settings_folder_card_glass = s.appPrefs.folder_card_glass;
     vm.settings_media_columns = s.appPrefs.media_columns;
     vm.settings_mtime = app::MtimeHintFromPrefs(s.appPrefs);
     vm.settings_mtime.tree = s.appPrefs.list_mtime_tree;   // the switch shows the pref itself
@@ -3142,6 +3149,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_shelf_auto_hide = s.appPrefs.shelf_auto_hide;
     vm.settings_lan_discovery = s.appPrefs.lan_discovery;
     vm.settings_network_recent = s.appPrefs.network_recent_enabled;
+    vm.settings_recent_items_enabled = s.appPrefs.recent_items_enabled;
     vm.settings_hidden_shares = s.appPrefs.show_hidden_shares;
     vm.settings_lan_cache_mode = s.appPrefs.lan_cache_mode;
     vm.settings_zip_format = s.appPrefs.zip_format;
@@ -3161,6 +3169,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_external_open = s.appPrefs.external_open;
     vm.settings_close_last_tab = s.appPrefs.close_window_with_last_tab;
     vm.settings_close_tab_double_click = s.appPrefs.close_tab_on_double_click;
+    vm.settings_sidebar_new_tab = s.appPrefs.sidebar_new_tab;
     vm.settings_confirm_delete = s.appPrefs.confirm_recycle_delete;
     vm.settings_operation_progress_window = s.appPrefs.operation_progress_window;
     vm.settings_compact_title_bar = s.appPrefs.compact_title_bar;
@@ -4092,6 +4101,8 @@ std::wstring TooltipForHover(AppState& s) {
             ? I::TooltipClearBackground : I::TooltipChooseBackground);
     case R::SettingsDensity: return text(I::SettingsRowHeight);
     case R::SettingsFolderSort: return text(I::SettingsFolderSort);
+    case R::SettingsFolderLook: return text(I::FolderCardLook);
+    case R::SettingsFolderGlass: return text(I::FolderCardGlass);
     case R::SettingsStartupOpen: return text(I::SettingsStartupOpen);
     case R::SettingsNotifyIcon: return text(I::SettingsNotifyIcon);
     case R::SettingsNewTabOpen: return text(I::SettingsNewTabOpen);

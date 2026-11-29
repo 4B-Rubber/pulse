@@ -1,4 +1,4 @@
-#include "../common/windows_compat.h"
+﻿#include "../common/windows_compat.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "tab_shape.h"
@@ -517,7 +517,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         segmented(lay.text_render_card,lay.text_render_row,text_render,text_render_values,vm.settings_text_render,H::SettingsTextRender,I::SettingsTextRender,I::SettingsTextRenderDesc,3,L"\xE8D2");
         const I ui_font_size[]={I::UiFontSmall,I::UiFontDefault,I::UiFontLarge,I::UiFontLarger};const int ui_font_size_values[]={90,100,112,125};
         segmented(lay.ui_font_size_card,lay.ui_font_size_row,ui_font_size,ui_font_size_values,vm.settings_ui_font_scale,H::SettingsUiFontSize,I::SettingsUiFontSize,I::SettingsUiFontSizeDesc,4,L"\xE8E9");
-        toggle(lay.compact_title_bar_row,I::SettingsCompactTitleBar,I::SettingsCompactTitleBarDesc,L"\xE890",vm.settings_compact_title_bar,85);
+        toggle(lay.compact_title_bar_row,I::SettingsCompactTitleBar,I::SettingsCompactTitleBarDesc,L"\xE890",vm.settings_compact_title_bar,91);
         if(lay.wallpaper_card.bottom>lay.wallpaper_card.top) {
         const auto& preview = lay.wallpaper_preview;
         MakeBrush(dc, theme.fill_hover, brFillHover_);
@@ -1130,6 +1130,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.vertical_tabs_row,I::SettingsVerticalTabs,I::SettingsVerticalTabsDesc,L"\xE8A0",vm.settings_vertical_tabs,23);
         toggle(lay.pinned_names_row,I::PinnedNames,I::PinnedNamesDesc,L"\xE718",vm.show_pinned_tab_names,6);
         toggle(lay.close_tab_double_click_row,I::SettingsCloseTabDoubleClick,I::SettingsCloseTabDoubleClickDesc,L"\xEA39",vm.settings_close_tab_double_click,35);
+        toggle(lay.sidebar_new_tab_row,I::SettingsSidebarNewTab,I::SettingsSidebarNewTabDesc,L"\xE8A7",vm.settings_sidebar_new_tab,85);
         toggle(lay.close_last_tab_row,I::SettingsCloseLastTab,I::SettingsCloseLastTabDesc,L"\xE89F",vm.settings_close_last_tab,26);
         }
         if(page==9) {
@@ -1144,7 +1145,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 label(r,l10n::Get(I::SettingsDoubleClickInterval),l10n::Get(I::SettingsDoubleClickIntervalDesc),L"\xE917",c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
                 fluent::ButtonSpec control{};
                 control.bounds=c; control.drop_down=true;
-                control.text=vm.settings_double_click_interval_ms ? std::to_wstring(vm.settings_double_click_interval_ms)+L" ms" : l10n::Get(I::DoubleClickSystem);
+                // ButtonSpec::text is a view: keep the string alive until DrawButton.
+                const std::wstring interval_text=vm.settings_double_click_interval_ms ? std::to_wstring(vm.settings_double_click_interval_ms)+L" ms" : l10n::Get(I::DoubleClickSystem);
+                control.text=interval_text;
                 control.state.hovered=IsHovered(vm,H::SettingsDropdown,13);
                 painter_.DrawButton(control);
             }
@@ -1171,6 +1174,39 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.list_style_row[4],I::ListSelectionOutline,I::ListSelectionOutlineDesc,L"\xE8B3",vm.settings_list_selection_outline,33);
         toggle(lay.list_style_row[5],I::ListThumbnailBadges,I::ListThumbnailBadgesDesc,L"\xE8B9",vm.settings_list_thumbnail_badges,34);
         toggle(lay.list_style_row[6],I::MediaColumnsTitle,I::MediaColumnsDesc,L"\xE714",vm.settings_media_columns,80);
+        toggle(lay.list_style_row[7],I::FolderCardStyle,I::FolderCardStyleDesc,L"\xE8B7",vm.settings_folder_card_style,87);
+        {
+            // 卡片封面 and the card options: faded and inert while 卡片式文件夹 is off.
+            const bool dim=dim_begin(!vm.settings_folder_card_style);
+            const auto& look=lay.folder_look_row;
+            if(look.bottom>look.top) {
+                label(D2D1::RectF(look.left,look.top,look.right,look.top+60*scale_),l10n::Get(I::FolderCardLook),
+                    l10n::Get(I::FolderCardLookDesc),L"\xE790",look.right-16*scale_);
+                const I names[]={I::FolderCardMix,I::FolderCardSilver,I::FolderCardChampagne,I::FolderCardViolet,
+                    I::FolderCardCrimson,I::FolderCardJade,I::FolderCardMist,I::FolderCardPlum};
+                for(int i=0;i<8;++i) {
+                    const auto r=lay.folder_look_tile[i];auto preview=r;preview.bottom-=22*scale_;
+                    const bool selected=vm.settings_folder_card_preset==i;
+                    MakeBrush(dc,WithAlpha(theme.text,vm.dark ? 0.05f : 0.035f),brFillHover_);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(preview,6*scale_,6*scale_),brFillHover_.get());
+                    DrawFolderCardTile(dc,preview,i);
+                    MakeBrush(dc,selected ? theme.accent : IsHovered(vm,H::SettingsFolderLook,i) ? theme.text_secondary : theme.stroke_card,brStrokeCard_);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(preview,6*scale_,6*scale_),brStrokeCard_.get(),selected ? 2*scale_ : 1);
+                    painter_.DrawText(l10n::Get(names[i]),D2D1::RectF(r.left,preview.bottom+3*scale_,r.right,r.bottom),
+                        compositor_->SmallFormat(),selected ? theme.accent : theme.text,fluent::HorizontalAlignment::Center);
+                }
+            }
+            {
+                const I glass_names[]={I::FolderCardGlassClear,I::FolderCardGlassStandard,I::FolderCardGlassFrost};
+                const int glass_ticks[]={0,55,100};
+                slider(lay.folder_glass_card,lay.folder_glass_row,vm.settings_folder_card_glass,100,glass_ticks,glass_names,
+                       H::SettingsFolderGlass,I::FolderCardGlass,I::FolderCardGlassDesc,L"%",L"\xE9CA");
+            }
+            toggle(lay.list_style_row[8],I::FolderCardPhotos,I::FolderCardPhotosDesc,L"\xEB9F",vm.settings_folder_card_photos,88);
+            toggle(lay.list_style_row[9],I::FolderCardTags,I::FolderCardTagsDesc,L"\xE8EC",vm.settings_folder_card_tags,89);
+            toggle(lay.list_style_row[10],I::FolderCardFan,I::FolderCardFanDesc,L"\xE8A9",vm.settings_folder_card_fan,90);
+            dim_end(dim);
+        }
         if(lay.thumb_cache_row.bottom>lay.thumb_cache_row.top) {
             // 缩略图缓存: usage bar against the 512 MB budget, then 清除缓存.
             const auto& r=lay.thumb_cache_row;
@@ -1536,13 +1572,13 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             segmented(lay.shelf_position_card,lay.shelf_position_row,pos,pos_vals,vm.settings_shelf_position,H::SettingsShelfPosition,I::SettingsShelfPosition,I::SettingsShelfPositionDesc,3,L"\xE8A7");
         }
         toggle(lay.shelf_auto_hide_row,I::SettingsShelfAutoHide,I::SettingsShelfAutoHideDesc,L"\xE718",vm.settings_shelf_auto_hide,83);
-        toggle(lay.operation_progress_row,I::SettingsOperationProgress,I::SettingsOperationProgressDesc,L"\xE8A7",vm.settings_operation_progress_window,87);
+        toggle(lay.operation_progress_row,I::SettingsOperationProgress,I::SettingsOperationProgressDesc,L"\xE8A7",vm.settings_operation_progress_window,93);
         {
             const I sizes[]={I::SettingsTraySmall,I::SettingsTrayStandard,I::SettingsTrayLarge};const int icons[]={40,48,56};
             segmented(lay.tray_icon_card,lay.tray_icon_row,sizes,icons,vm.settings_tray_icon,H::SettingsTrayIcon,I::SettingsTrayIcon,I::SettingsTrayIconDesc,3,L"\xED1E");
         }
         toggle(lay.tray_hide_row,I::TrayHideWhenEmpty,I::TrayHideWhenEmptyDesc,L"\xE8F6",vm.settings_tray_hide_empty,37);
-        toggle(lay.show_staging_tray_row,I::SettingsShowStagingTray,I::SettingsShowStagingTrayDesc,L"\xE8A1",vm.settings_show_staging_tray,86);
+        toggle(lay.show_staging_tray_row,I::SettingsShowStagingTray,I::SettingsShowStagingTrayDesc,L"\xE8A1",vm.settings_show_staging_tray,92);
         toggle(lay.change_tracking_row,I::SettingsChangeTracking,I::SettingsChangeTrackingDesc,L"\xE823",vm.settings_change_tracking,8);
         {
             const I days[]={I::ChangeToday,I::ChangeLast3Days,I::ChangeLast7Days};const int day_values[]={1,3,7};
@@ -1550,6 +1586,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             segmented(lay.change_days_row,lay.change_days,days,day_values,vm.settings_change_days,H::SettingsChangeDays,I::SettingsChangeDays,I::SettingsChangeDaysDesc,3,L"\xE9D5");
             dim_end(dim);
         }
+        toggle(lay.recent_items_row,I::SettingsRecentItems,I::SettingsRecentItemsDesc,L"\xE8A5",vm.settings_recent_items_enabled,86);
         // 网络位置.
         {
             const I formats[]={I::SettingsZipFormatZip,I::SettingsZipFormat7z,I::SettingsZipFormatTarGz};const int format_values[]={0,1,2};
