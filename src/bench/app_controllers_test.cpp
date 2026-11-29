@@ -2747,10 +2747,10 @@ int wmain(int argc, wchar_t** argv) {
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsShowStagingTray).empty() &&
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsShowStagingTrayDesc).empty());
     passed &= Report("the staging tray is shown by default", prefs.show_staging_tray);
-    settings_ui.ToggleUi(83);
+    settings_ui.ToggleUi(86);
     passed &= Report("hiding the staging tray persists",
         !prefs.show_staging_tray && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.show_staging_tray);
-    settings_ui.ToggleUi(83);
+    settings_ui.ToggleUi(86);
     passed &= Report("showing it again persists",
         prefs.show_staging_tray && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.show_staging_tray);
     parsed_prefs.show_staging_tray = false;
@@ -2760,12 +2760,12 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.ResetToDefaults();
     passed &= Report("reset shows the staging tray again", parsed_prefs.show_staging_tray);
     // Upstream owns 38/39 (search master switch, alias mark), 45 (clear
-    // history), 46 (clear network history), 70-79 and now 80/81; ours live at 83-85.
+    // history), 46 (clear network history), 70-79 and now 80/81; ours live at 85-87.
     const bool progress_window_before = prefs.operation_progress_window;
-    settings_ui.ToggleUi(84);
+    settings_ui.ToggleUi(87);
     passed &= Report("the progress window switch keeps its own id",
         prefs.operation_progress_window != progress_window_before);
-    settings_ui.ToggleUi(84);
+    settings_ui.ToggleUi(87);
     const bool compact_title_bar_before = prefs.compact_title_bar;
     settings_ui.ToggleUi(85);
     passed &= Report("the compact title bar switch keeps its own id",
