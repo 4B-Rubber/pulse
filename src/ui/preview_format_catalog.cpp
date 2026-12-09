@@ -327,7 +327,10 @@ float LayoutPreviewFormats(const D2D1_RECT_F& area, float scale,
     const float chips_left = stacked ? left : left + 234 * scale;
     const float note_right = stacked ? right : left + 210 * scale;
     const float chip_height = 22 * scale, gap = 6 * scale;
-    const WindowViewModel source_model{};
+    // One shared zero model answers "is this format built in without the packs?".
+    // Kept off the stack: MSVC 14.51 release codegen ran the destructor of a stack copy
+    // on reused stack memory (pulse_extension_store_layout_test failed fast there).
+    static const WindowViewModel source_model{};
     float y = area.top;
     for (size_t g = 0; g < groups.size(); ++g) {
         PreviewFormatRow row{};
