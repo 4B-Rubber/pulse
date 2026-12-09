@@ -6686,6 +6686,10 @@ BEGIN
     IDS_DOCK_SPRING_DROPPED "已放入「%s」"
     IDS_SETTINGS_SIDEBAR_NEW_TAB "侧栏单击在新标签页中打开"
     IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC "收藏、快速访问、磁盘、网络等侧栏项目都新开标签页，已打开的位置直接切换过去"
+    IDS_STORE_SWITCH_TO_STORE_BUILD "换成商店版"
+    IDS_STORE_INSTALL_STORE_BUILD "安装商店版"
+    IDS_SHORTCUT_PREVIOUS_TAB "上一个标签页"
+    IDS_SHORTCUT_NEXT_TAB "下一个标签页"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13371,6 +13375,10 @@ BEGIN
     IDS_DOCK_SPRING_DROPPED "Moved to %s"
     IDS_SETTINGS_SIDEBAR_NEW_TAB "Open sidebar items in a new tab"
     IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC "Starred, Quick access, drives, network and other sidebar items open in a new tab; a location that is already open is switched to"
+    IDS_STORE_SWITCH_TO_STORE_BUILD "Switch to store build"
+    IDS_STORE_INSTALL_STORE_BUILD "Install store build"
+    IDS_SHORTCUT_PREVIOUS_TAB "Previous Tab"
+    IDS_SHORTCUT_NEXT_TAB "Next Tab"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

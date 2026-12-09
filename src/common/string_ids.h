@@ -6706,5 +6706,9 @@
 #define IDS_OPEN_FAILED_ACCESS_DENIED_NOTE                                               8064
 #define IDS_QUICK_PREVIEW_UNAVAILABLE                                                    8065
 #define IDS_QUICK_PREVIEW_UNAVAILABLE_HINT                                               8066
+#define IDS_STORE_SWITCH_TO_STORE_BUILD                                                  8104
+#define IDS_STORE_INSTALL_STORE_BUILD                                                    8105
+#define IDS_SHORTCUT_PREVIOUS_TAB                                                        8106
+#define IDS_SHORTCUT_NEXT_TAB                                                            8107
 
 #endif  // PULSE_STRING_IDS_H
