@@ -319,12 +319,9 @@ ZipCompressResult CompressToArchive(const std::vector<std::wstring>& sources, co
     ZipCompressResult result;
     const bool rust = kRustZip;
     const WriterApi& api = Api();
-    if (!rust && !api.ready) {
-        result.error = L"archiveint.dll";
-        return result;
-    }
     if (!ArchiveFormatAvailable(options.format)) {
-        result.error = L"archiveint.dll: writer";
+        // ZIP comes from the Rust engine when the build has it; 7z/tar.gz always need libarchive.
+        result.error = rust ? L"archiveint.dll: writer" : L"archiveint.dll";
         return result;
     }
     std::vector<Item> items;
