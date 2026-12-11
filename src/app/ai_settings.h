@@ -5,6 +5,8 @@
 // Read with the strict json_value parser; a file that does not parse is
 // ignored (defaults: everything off) and never overwritten silently.
 #pragma once
+#include "ai_providers.h"
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -61,6 +63,16 @@ struct ModelPrefs {
     std::vector<std::wstring> capabilities;   // "capabilities": ["图片理解", ...]
     uint64_t context = 0;                // "context": tokens; 0 = not stated
     double cost = 0.0;                   // "cost": relative consumption; 0 = not stated
+    // "max_output": the request's max_tokens; 0 = not sent (the service's own).
+    uint64_t max_output = 0;
+    // "input": ["text", "image"] — whether the model takes pictures too.
+    bool images = false;
+    // "thinking": {format, levels} for a model the name table does not know
+    // (or knows differently); replaces ModelThinking's answer, including an
+    // explicit none. thinking_set false: the name table alone decides.
+    bool thinking_set = false;
+    ThinkSpec thinking;
+    const ThinkSpec* ThinkingOverride() const { return thinking_set ? &thinking : nullptr; }
 };
 struct ModelRecord {
     std::string id;                      // the id the service lists
@@ -99,6 +111,16 @@ struct ExternalMcpServer {
     bool enabled = true;
 };
 
+// A service the user added (ai.json assistant.providers): the address it
+// lives at, the protocol its address speaks, and what its models state.
+struct ProviderPrefs {
+    std::string id;
+    std::wstring name;
+    std::string base_url;
+    std::string protocol;   // "openai" (empty too) | "anthropic"
+    std::vector<ModelRecord> models;
+};
+
 // Pulse 助手 (ai_assistant.h): where its panel sits, the model service in use
 // (ai_providers.h) and the model last used.
 struct AssistantPrefs {
@@ -114,16 +136,28 @@ struct AssistantPrefs {
     std::vector<std::pair<std::string, ServicePrefs>> services;   // "services": {id: {...}}, the others
     VoicePrefs voice;                         // "voice": {...}
     std::vector<ModelRecord> models;          // "models": {...}
+    std::vector<ProviderPrefs> providers;     // "providers": {id: {...}}, the user's own services
     WebSearchPrefs web_search;                // "web_search": {...}
     std::vector<ExternalMcpServer> mcp_servers;   // "mcp_servers": [...]
     // The entry for `id`, or nullptr.
     const ModelPrefs* FindModel(std::string_view id) const;
-    // 55 P3 历史对话: "history": false stops saving conversations;
+    // The same entry, made when missing, for writing a change.
+    ModelPrefs* FindOrAddModel(std::string_view id);    // 55 P3 历史对话: "history": false stops saving conversations;
     // "history_days" removes those not updated for that many days (pinned
     // ones stay). Written only when not the default, so older files stay.
     bool history = true;
     int history_days = 0;                     // 0: keep them all
 };
+
+// The user's own service with this id, or nullptr.
+const ProviderPrefs* FindProviderPrefs(const AssistantPrefs& a, std::string_view id);
+// The same record, made (with empty fields) when missing.
+ProviderPrefs* FindOrAddProviderPrefs(AssistantPrefs& a, std::string_view id);
+// The models stated for `provider`: assistant.models for a built-in, the
+// service's own list for one the user added (empty when it has none).
+const std::vector<ModelRecord>& ModelsForProvider(const AssistantPrefs& a, std::string_view provider);
+const ModelPrefs* FindModelFor(const AssistantPrefs& a, std::string_view provider, std::string_view model);
+ModelPrefs* FindOrAddModelFor(AssistantPrefs& a, std::string_view provider, std::string_view model);
 
 // What AI apps (MCP) may do in Pulse (P5, 设置 › 增强包 › AI 与 MCP › AI
 // 应用可以做的事): the switched-on groups of actions/action_policy.h McpGroup
@@ -148,6 +182,11 @@ struct Settings {
 bool McpAllows(const Settings& settings, std::string_view group);
 // Switches a group on or off; the first change writes the defaults out too.
 void SetMcpAllow(Settings& settings, std::string_view group, bool on);
+
+// The spec for the thinking levels a user gave a model (ai.json
+// assistant.models[id].thinking): ascending, one level means the model always
+// thinks at it (Fixed), none means no thinking at all.
+ThinkSpec ThinkingFromLevels(std::vector<ThinkLevel> levels, ThinkWire wire = ThinkWire::Effort);
 
 std::wstring AiDirectory();          // %LOCALAPPDATA%\Pulse\ai, empty without LOCALAPPDATA
 std::wstring SettingsPath();         // ...\ai.json

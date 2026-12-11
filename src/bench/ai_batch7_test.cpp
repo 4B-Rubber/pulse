@@ -28,6 +28,28 @@ void Check(bool ok, const char* name) {
     }
 }
 
+constexpr char kOpenAiReq[] = R"JSON({
+    "model": "claude-sonnet-4-5",
+    "stream": true,
+    "messages": [
+        {"role": "system", "content": "You are Pulse Assistant."},
+        {"role": "user", "content": [
+            {"type": "text", "text": "Inspect this"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/4AAQ"}}
+        ]},
+        {"role": "assistant", "content": "Checking both.", "tool_calls": [
+            {"id": "call_a", "type": "function", "function": {"name": "list_folder", "arguments": "{\"path\":\"C:\\Docs\"}"}},
+            {"id": "call_b", "type": "function", "function": {"name": "web_search", "arguments": "{\"query\":\"pulse\"}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call_a", "content": "{\"ok\":true}"},
+        {"role": "tool", "tool_call_id": "call_b", "content": "{\"hits\":3}"}
+    ],
+    "tools": [
+        {"type": "function", "function": {"name": "list_folder", "description": "Lists dir", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}},
+        {"type": "function", "function": {"name": "web_search", "description": "Search web", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}}
+    ]
+})JSON";
+
 } // namespace
 
 int main() {
@@ -37,27 +59,7 @@ int main() {
 
     // 1. Anthropic /v1/messages translation + Prompt Caching + multimodal + tool_use/tool_result coalescing
     {
-        static constexpr char kOpenAiReq[] = R"JSON({
-            "model": "claude-sonnet-4-5",
-            "stream": true,
-            "messages": [
-                {"role": "system", "content": "You are Pulse Assistant."},
-                {"role": "user", "content": [
-                    {"type": "text", "text": "Inspect this"},
-                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/4AAQ"}}
-                ]},
-                {"role": "assistant", "content": "Checking both.", "tool_calls": [
-                    {"id": "call_a", "type": "function", "function": {"name": "list_folder", "arguments": "{\"path\":\"C:\\\\Docs\"}"}},
-                    {"id": "call_b", "type": "function", "function": {"name": "web_search", "arguments": "{\"query\":\"pulse\"}"}}
-                ]},
-                {"role": "tool", "tool_call_id": "call_a", "content": "{\"ok\":true}"},
-                {"role": "tool", "tool_call_id": "call_b", "content": "{\"hits\":3}"}
-            ],
-            "tools": [
-                {"type": "function", "function": {"name": "list_folder", "description": "Lists dir", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}},
-                {"type": "function", "function": {"name": "web_search", "description": "Search web", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}}
-            ]
-        })JSON";
+
 
         const std::string out_str = BuildAnthropicRequestBody(kOpenAiReq);
         json::Value out;
@@ -132,6 +134,97 @@ int main() {
                   fin.tool_calls[0].name == "list_folder" &&
                   fin.tool_calls[0].arguments == "{\"path\":\"D:\\\\Work\"}",
               "Anthropic SSE assembled chunked tool_use");
+    }
+
+    // 2b. OpenAI /responses request + SSE
+    {
+        const std::string out_str = BuildResponsesRequestBody(kOpenAiReq);
+        json::Value out;
+        Check(json::Parse(out_str, out) && out.is_object(), "BuildResponsesRequestBody valid JSON");
+        Check(out.get_string("model") == "claude-sonnet-4-5", "Responses model preserved");
+        Check(out.get_string("instructions") == "You are Pulse Assistant.", "Responses system becomes instructions");
+        const json::Value* input = out.find("input");
+        Check(input && input->is_array() && input->size() == 6, "Responses input items: user, assistant, 2 calls, 2 outputs");
+        if (input && input->size() == 6) {
+            Check(input->at(0).get_string("role") == "user" &&
+                      input->at(0).find("content")->at(1).get_string("type") == "input_image",
+                  "Responses user image becomes input_image");
+            Check(input->at(2).get_string("type") == "function_call" &&
+                      input->at(2).get_string("call_id") == "call_a",
+                  "Responses assistant tool_calls become function_call items");
+            Check(input->at(4).get_string("type") == "function_call_output" &&
+                      input->at(4).get_string("call_id") == "call_a",
+                  "Responses tool results become function_call_output");
+        }
+        const json::Value* tools = out.find("tools");
+        Check(tools && tools->is_array() && tools->size() == 2 &&
+                  tools->at(0).get_string("type") == "function" && tools->at(0).get_string("name") == "list_folder",
+              "Responses tools are flat function objects");
+
+        ResponsesSseState st;
+        std::vector<ModelEvent> deltas;
+        Check(st.Feed(R"({"type":"response.reasoning_summary_text.delta","delta":"Think. "})", deltas),
+              "Responses SSE reasoning delta");
+        Check(st.Feed(R"({"type":"response.output_text.delta","delta":"Hel"})", deltas), "Responses SSE text 1");
+        Check(st.Feed(R"({"type":"response.output_text.delta","delta":"lo"})", deltas), "Responses SSE text 2");
+        Check(st.Feed(R"({"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"list_folder","arguments":""}})", deltas),
+              "Responses SSE function_call item");
+        Check(st.Feed(R"({"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"path\":"})", deltas),
+              "Responses SSE args 1");
+        Check(st.Feed(R"({"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"\"C:\\\\Docs\"}"})", deltas),
+              "Responses SSE args 2");
+        Check(st.Feed(R"({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":12,"output_tokens":7}}})", deltas),
+              "Responses SSE completed");
+        Check(st.completed && st.content == "Hello" && st.reasoning == "Think. ",
+              "Responses SSE assembled text and reasoning");
+        Check(deltas.size() == 3 && deltas[0].kind == ModelEvent::Kind::Reasoning, "Responses SSE deltas order");
+        const ModelEvent fin = st.BuildFinished();
+        Check(fin.prompt_tokens == 12 && fin.completion_tokens == 7, "Responses SSE usage");
+        Check(fin.tool_calls.size() == 1 && fin.tool_calls[0].id == "call_1" &&
+                  fin.tool_calls[0].name == "list_folder" &&
+                  fin.tool_calls[0].arguments == "{\"path\":\"C:\\\\Docs\"}",
+              "Responses SSE assembled chunked arguments");
+    }
+
+    // 2c. Gemini native request + SSE
+    {
+        std::string model;
+        const std::string out_str = BuildGeminiRequestBody(kOpenAiReq, model);
+        json::Value out;
+        Check(json::Parse(out_str, out) && out.is_object(), "BuildGeminiRequestBody valid JSON");
+        Check(model == "claude-sonnet-4-5", "Gemini request names the model");
+        Check(out.find("systemInstruction") != nullptr, "Gemini system becomes systemInstruction");
+        const json::Value* contents = out.find("contents");
+        Check(contents && contents->is_array() && contents->size() == 3, "Gemini contents: user, model, user");
+        if (contents && contents->size() == 3) {
+            const json::Value* user_parts = contents->at(0).find("parts");
+            Check(user_parts && user_parts->size() == 2 && user_parts->at(1).find("inlineData") != nullptr,
+                  "Gemini image becomes inlineData");
+            const json::Value* model_parts = contents->at(1).find("parts");
+            Check(model_parts && model_parts->size() == 3 && model_parts->at(1).find("functionCall") != nullptr,
+                  "Gemini assistant tool_calls become functionCall parts");
+            const json::Value* tool_parts = contents->at(2).find("parts");
+            Check(tool_parts && tool_parts->size() == 2 && tool_parts->at(0).find("functionResponse") != nullptr,
+                  "Gemini tool results become functionResponse parts");
+        }
+        const json::Value* tools = out.find("tools");
+        Check(tools && tools->at(0).find("functionDeclarations") != nullptr, "Gemini tools use functionDeclarations");
+
+        GeminiSseState st;
+        std::vector<ModelEvent> deltas;
+        Check(st.Feed(R"({"candidates":[{"content":{"parts":[{"text":"Hi","thought":true}]}}]})", deltas),
+              "Gemini SSE thought part");
+        Check(st.Feed(R"({"candidates":[{"content":{"parts":[{"text":"Hello"}]}}]})", deltas), "Gemini SSE text");
+        Check(st.Feed(R"({"candidates":[{"content":{"parts":[{"functionCall":{"name":"list_folder","args":{"path":"C:\\Docs"}}}]}}]})", deltas),
+              "Gemini SSE functionCall");
+        Check(st.Feed(R"({"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":4}})", deltas),
+              "Gemini SSE finish");
+        Check(st.stopped && st.content == "Hello" && st.reasoning == "Hi", "Gemini SSE assembled text and reasoning");
+        const ModelEvent fin = st.BuildFinished();
+        Check(fin.finish_reason == "stop" && fin.prompt_tokens == 9 && fin.completion_tokens == 4, "Gemini SSE finish/usage");
+                Check(fin.tool_calls.size() == 1 && fin.tool_calls[0].name == "list_folder" &&
+                  fin.tool_calls[0].arguments == "{\"path\":\"C:\\\\Docs\"}",
+              "Gemini SSE assembled functionCall");
     }
 
     // Create isolated temp directory

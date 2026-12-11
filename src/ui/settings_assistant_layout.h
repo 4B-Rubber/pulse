@@ -48,9 +48,11 @@ inline int HeadButtons(const AssistantPageView& v, l10n::StringId (&out)[3], int
         if (v.in_use) { out[n] = I::Cancel; targets[n++] = kAsstCancel; }
     } else if (v.stage == AsstStage::Setup) {
         out[n] = I::AsstRechoose; targets[n++] = kAsstRechoose;
+        if (v.can_delete) { out[n] = I::Delete; targets[n++] = kAsstDeleteProvider; }
     } else {
         out[n] = I::AsstChangeService; targets[n++] = kAsstChange;
         out[n] = I::AsstTest; targets[n++] = kAsstTest;
+        out[n] = I::AsstModelSettings; targets[n++] = kAsstModelSettings;
     }
     return n;
 }
@@ -92,6 +94,10 @@ inline int ThinkChecked(const AssistantPageView& v) { return v.think_chosen; }
 // The note under the model card; a model without thinking says so first.
 inline std::wstring Foot(const AssistantPageView& v) {
     using I = l10n::StringId;
+    // A custom model with no levels yet: the row below sets them, so the
+    // note explains that instead of claiming the model cannot think.
+    if (v.stage == AsstStage::Connected && v.think == AsstThink::None && v.custom)
+        return T(I::AsstThinkNoneCustom);
     if (v.stage == AsstStage::Connected && v.think == AsstThink::None && !v.think_none_model.empty())
     {
         std::wstring none = Fill(I::AsstThinkNone, L"{model}", v.think_none_model);
@@ -240,17 +246,36 @@ inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& v
         if (static_cast<int>(v.tiles.size()) > first) {
             const float lw = button_w(asst_text::T(I::AsstMore)) - 16.0f * s;
             o.more_label = D2D1::RectF(left + pad, y, left + pad + lw, y + 30.0f * s);
-            float cx = o.more_label.right + 8.0f * s;
+            float cx = o.more_label.right + 8.0f * s, cy = y;
             for (size_t i = static_cast<size_t>(first); i < v.tiles.size(); ++i) {
                 const float w = button_w(v.tiles[i].name) + 20.0f * s;
-                o.more.push_back(D2D1::RectF(cx, y, cx + w, y + 30.0f * s));
+                // The user's own services make the row long: wrap them.
+                if (cx > o.more_label.right + 8.0f * s && cx + w > right - 16.0f * s) {
+                    cx = left + pad;
+                    cy += 38.0f * s;
+                }
+                o.more.push_back(D2D1::RectF(cx, cy, cx + w, cy + 30.0f * s));
                 cx += w + 8.0f * s;
             }
-            y += 30.0f * s + 14.0f * s;
+            y = cy + 30.0f * s + 14.0f * s;
         } else {
             y += 8.0f * s;
         }
+        // 添加自定义模型 API: a service of the user's own (address, protocol, key).
+        {
+            const float w = button_w(asst_text::T(I::AsstAddProvider));
+            o.add_provider = D2D1::RectF(left + pad, y + 2.0f * s, left + pad + w, y + 34.0f * s);
+            y += 34.0f * s + 10.0f * s;
+        }
     } else if (v.stage == AsstStage::Setup) {
+        if (v.can_delete) {
+            o.name_row = row(asst_text::T(I::AsstProviderNameDesc), inner_right - field_w);
+            o.name_field = place(o.name_row, inner_right, field_w);
+            const float pw =
+                button_w(asst_text::T(v.protocol_anthropic ? I::AsstProtocolAnthropic : I::AsstProtocolOpenAi));
+            o.protocol_row = row(asst_text::T(I::AsstProtocolDesc), inner_right - pw);
+            o.protocol_button = place(o.protocol_row, inner_right, pw);
+        }
         if (v.needs_key) {
             const float controls = inner_right - field_w;
             o.key_row = row(asst_text::KeyCaption(v), controls);
@@ -474,7 +499,10 @@ inline int HitTestSettingsAssistant(const SettingsLayout& l, const WindowViewMod
         if (in(o.tiles[i])) return kAsstTileBase + i;
     for (size_t i = 0; i < o.more.size(); ++i)
         if (in(o.more[i])) return kAsstTileBase + kAsstTiles + static_cast<int>(i);
+    if (in(o.add_provider)) return kAsstAddProvider;
     if (v.stage == AsstStage::Setup) {
+        if (in(o.name_field)) return kAsstNameField;
+        if (in(o.protocol_button)) return kAsstProtocol;
         if (in(o.key_eye)) return kAsstReveal;
         if (in(o.key_field)) return kAsstKeyField;
         if (in(o.key_link)) return kAsstKeyLink;

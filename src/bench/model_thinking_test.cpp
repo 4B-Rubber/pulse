@@ -200,6 +200,89 @@ int main() {
         Check(ParseSettings(xhigh).assistant.thinking == 5, "round trip");
     }
 
+    // ---- ai.json assistant.models: what one model states about itself ----------
+    {
+        const Settings settings = ParseSettings(
+            R"({"assistant":{"models":{"minimax-m3.1-flash":{"context":1000000,"max_output":128000,)"
+            R"("thinking":{"format":"openai","levels":["low","medium","high","xhigh","max"]}}}}})");
+        const ModelPrefs* p = settings.assistant.FindModel("minimax-m3.1-flash");
+        Check(p && p->context == 1000000 && p->max_output == 128000, "models: context and max_output");
+        Check(p && p->thinking_set && p->thinking.count == 5 && p->thinking.wire == ThinkWire::Effort,
+              "models: five levels, reasoning_effort");
+        const ThinkSpec spec =
+            ModelThinking(ProviderById("custom"), "minimax-m3.1-flash", p ? p->ThinkingOverride() : nullptr);
+        Check(spec.kind == ThinkKind::Levels && spec.IndexOf(ThinkLevel::XHigh) >= 0,
+              "override: minimax takes its five levels");
+        Check(Spec("custom", "minimax-m3.1-flash").kind == ThinkKind::None, "custom: unknown without the override");
+        json::Value body = json::Value::Object();
+        body.set("model", std::string("minimax-m3.1-flash"));
+        AddThinking(ProviderById("custom"), ThinkLevel::High, "minimax-m3.1-flash", body, p ? p->ThinkingOverride() : nullptr);
+        Check(Has(json::Serialize(body), R"("reasoning_effort":"high")"), "override: effort sent for a known-none id");
+        const Settings off =
+            ParseSettings(R"({"assistant":{"models":{"deepseek-v4-pro":{"thinking":{"format":"none"}}}}})");
+        const ModelPrefs* q = off.assistant.FindModel("deepseek-v4-pro");
+        Check(ModelThinking(ProviderById("deepseek"), "deepseek-v4-pro", q ? q->ThinkingOverride() : nullptr).kind ==
+                  ThinkKind::None,
+              "override: explicit none wins over the name table");
+        const Settings again = ParseSettings(SerializeSettings(settings));
+        const ModelPrefs* r = again.assistant.FindModel("minimax-m3.1-flash");
+        Check(r && r->max_output == 128000 && r->thinking_set && r->thinking.count == 5,
+              "models: override round trip");
+        // 关闭 in a user-configured model sends no reasoning_effort at all.
+        const Settings offlevels =
+            ParseSettings(R"({"assistant":{"models":{"minimax-m3.1-flash":{"thinking":{"levels":["off","high"]}}}}})");
+        const ModelPrefs* o = offlevels.assistant.FindModel("minimax-m3.1-flash");
+        json::Value off_body = json::Value::Object();
+        off_body.set("model", std::string("minimax-m3.1-flash"));
+        AddThinking(ProviderById("custom"), ThinkLevel::Off, "minimax-m3.1-flash", off_body,
+                    o ? o->ThinkingOverride() : nullptr);
+        Check(!Has(json::Serialize(off_body), "reasoning_effort"), "override: off sends nothing");
+        // A level can carry its own API value, and a model can take pictures.
+        const Settings custom_values = ParseSettings(
+            R"({"assistant":{"models":{"m":{"input":["text","image"],)"
+            R"("thinking":{"levels":["high","max"],"values":{"max":"ultra"}}}}}})");
+        const ModelPrefs* cv = custom_values.assistant.FindModel("m");
+        Check(cv && cv->images && cv->thinking.count == 2 && cv->thinking.values[1] == "ultra",
+              "models: input images and a per-level API value");
+        json::Value ultra = json::Value::Object();
+        ultra.set("model", std::string("m"));
+        AddThinking(ProviderById("custom"), ThinkLevel::Max, "m", ultra, cv ? cv->ThinkingOverride() : nullptr);
+        Check(Has(json::Serialize(ultra), R"("reasoning_effort":"ultra")"), "override: the custom value is sent");
+    }
+
+    // ---- ai.json assistant.providers: services the user added -----------------
+    {
+        const Settings settings = ParseSettings(
+            R"({"assistant":{"service":"my-relay","model":"minimax-m3.1-flash","providers":{"my-relay":{)"
+            R"("name":"My Relay","base_url":"http://127.0.0.1:8644/v1","protocol":"anthropic",)"
+            R"("models":{"minimax-m3.1-flash":{"max_output":32000,"thinking":{"levels":["low","high"]}}}}}}})");
+        const ProviderPrefs* p = FindProviderPrefs(settings.assistant, "my-relay");
+        Check(p && p->name == L"My Relay" && p->protocol == "anthropic" && p->models.size() == 1,
+              "providers: name, protocol, one model");
+        const ModelPrefs* m = FindModelFor(settings.assistant, "my-relay", "minimax-m3.1-flash");
+        Check(m && m->max_output == 32000 && m->thinking.count == 2, "providers: model prefs");
+        Check(ModelsForProvider(settings.assistant, "deepseek").empty(), "built-ins keep the flat list");
+        const Settings again = ParseSettings(SerializeSettings(settings));
+        const ProviderPrefs* q = FindProviderPrefs(again.assistant, "my-relay");
+        Check(q && q->protocol == "anthropic" && q->models.size() == 1 && q->models[0].prefs.max_output == 32000,
+              "providers: round trip");
+        // A custom service id from before providers existed becomes one.
+        const Settings legacy = ParseSettings(
+            R"({"assistant":{"service":"my-old-relay","base_url":"http://127.0.0.1:8644/v1","models":{"m":{"context":1000}}}})");
+        const ProviderPrefs* c = FindProviderPrefs(legacy.assistant, "my-old-relay");
+        Check(c && c->base_url == "http://127.0.0.1:8644/v1" && c->models.size() == 1 &&
+                  legacy.assistant.models.empty(),
+              "legacy custom address becomes a provider");
+        Check(!FindProviderPrefs(legacy.assistant, "deepseek") && ModelsForProvider(legacy.assistant, "deepseek").empty(),
+              "built-in id is not made a provider");
+        // The built-in 自定义 slot becomes a record of its own with its models.
+        const Settings old_slot =
+            ParseSettings(R"({"assistant":{"service":"custom","models":{"m":{"context":1000}}}})");
+        Check(FindModelFor(old_slot.assistant, "custom", "m") != nullptr &&
+                  FindProviderPrefs(old_slot.assistant, "custom") != nullptr,
+              "built-in custom migrates to a provider record");
+    }
+
     std::printf("%d passed, %d failed\n", g_passed, g_failed);
     return g_failed ? 1 : 0;
 }

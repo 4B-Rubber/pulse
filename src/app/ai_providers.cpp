@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <deque>
 #include <initializer_list>
 
 namespace pulse::app::ai {
@@ -39,6 +40,41 @@ constexpr wchar_t kMimoTokenPlan[] = L"https://token-plan-cn.xiaomimimo.com/v1";
 
 bool g_loaded = false;
 const Provider* g_current = nullptr;
+
+// The user's own services, built from ai.json. The deques keep the strings
+// and records at fixed addresses, so a Provider's pointers stay valid until
+// ProvidersChanged() rebuilds them.
+std::vector<Provider> g_custom;
+std::deque<std::string> g_custom_ids;
+std::deque<std::wstring> g_custom_urls, g_custom_names;
+bool g_custom_loaded = false;
+
+void LoadCustomProviders() {
+    if (g_custom_loaded) return;
+    g_custom_loaded = true;
+    g_custom.clear();
+    g_custom_ids.clear();
+    g_custom_urls.clear();
+    g_custom_names.clear();
+    const Settings settings = LoadSettings();
+    for (const ProviderPrefs& pp : settings.assistant.providers) {
+        g_custom_ids.push_back(pp.id);
+        g_custom_urls.push_back(json::Wide(pp.base_url));
+        g_custom_names.push_back(pp.name);
+        Provider p{};
+        p.id = g_custom_ids.back().c_str();
+        p.base_url = g_custom_urls.back().c_str();
+        p.key_url = L"";
+        p.needs_key = true;
+        p.partial_list = true;
+        p.more = true;
+        // No name: ProviderName falls back to the id's own name (自定义 …).
+        p.display = g_custom_names.back().empty() ? nullptr : g_custom_names.back().c_str();
+        p.protocol = pp.protocol == "anthropic" ? "anthropic" : "openai";
+        p.custom = true;
+        g_custom.push_back(p);
+    }
+}
 
 // ---- Thinking per model (plans/ai/49_各模型思考档位.md) ----------------------
 
@@ -216,9 +252,43 @@ ThinkSpec ByName(std::string_view m) {
 
 const std::vector<Provider>& Providers() { return kProviders; }
 
-const Provider& ProviderById(std::string_view id) {
+const std::vector<Provider>& CustomProviders() {
+    LoadCustomProviders();
+    return g_custom;
+}
+
+const Provider* FindProvider(std::string_view id) {
+    LoadCustomProviders();
+    // The built-in 自定义 slot gives way to the user's own record once one
+    // exists, so its address, protocol and models live in the same place.
+    if (id == "custom") {
+        for (const Provider& p : g_custom)
+            if (id == p.id) return &p;
+    }
     for (const Provider& p : kProviders)
-        if (id == p.id) return p;
+        if (id == p.id) return &p;
+    for (const Provider& p : g_custom)
+        if (id == p.id) return &p;
+    return nullptr;
+}
+
+bool CustomProviderId(std::string_view id) {
+    LoadCustomProviders();
+    return std::any_of(g_custom.begin(), g_custom.end(), [&](const Provider& p) { return id == p.id; });
+}
+
+bool IsAnthropic(const Provider& p) {
+    return p.protocol && std::string_view(p.protocol) == "anthropic";
+}
+
+std::string_view ProviderProtocol(const Provider& p) {
+    if (p.protocol && *p.protocol) return p.protocol;
+    if (std::string_view(p.id) == "claude") return "anthropic";
+    return "openai";
+}
+
+const Provider& ProviderById(std::string_view id) {
+    if (const Provider* p = FindProvider(id)) return *p;
     return kProviders.front();
 }
 
@@ -227,9 +297,10 @@ bool KnownProvider(std::string_view id) {
 }
 
 bool IsDefaultProvider(const Provider& p) { return &p == &kProviders.front(); }
-bool IsCustomProvider(const Provider& p) { return std::string_view(p.id) == "custom"; }
+bool IsCustomProvider(const Provider& p) { return p.custom || std::string_view(p.id) == "custom"; }
 
 std::wstring ProviderName(const Provider& p) {
+    if (p.display && *p.display) return p.display;
     const std::string_view id = p.id;
     if (id == "deepseek") return L"DeepSeek";
     if (id == "qwen") return l10n::Get(I::ProvQwen);
@@ -247,6 +318,7 @@ std::wstring ProviderName(const Provider& p) {
 }
 
 std::wstring ProviderSub(const Provider& p) {
+    if (p.custom) return p.base_url;
     const std::string_view id = p.id;
     if (id == "deepseek") return l10n::Get(I::ProvSubDeepseek);
     if (id == "qwen") return l10n::Get(I::ProvSubQwen);
@@ -264,12 +336,17 @@ std::wstring ProviderSub(const Provider& p) {
 const Provider& CurrentProvider() {
     if (!g_loaded) {
         g_loaded = true;
-        g_current = &ProviderById(LoadSettings().assistant.service);
+        g_current = FindProvider(LoadSettings().assistant.service);
     }
     return g_current ? *g_current : kProviders.front();
 }
 
-void ProvidersChanged() { g_loaded = false; }
+void ProvidersChanged() {
+    g_loaded = false;
+    g_current = nullptr;
+    g_custom_loaded = false;
+    g_custom.clear();
+}
 
 int ThinkSpec::IndexOf(ThinkLevel level) const {
     for (int i = 0; i < count; ++i)
@@ -277,7 +354,8 @@ int ThinkSpec::IndexOf(ThinkLevel level) const {
     return -1;
 }
 
-ThinkSpec ModelThinking(const Provider& p, std::string_view model) {
+ThinkSpec ModelThinking(const Provider& p, std::string_view model, const ThinkSpec* override_spec) {
+    if (override_spec) return *override_spec;
     const std::string m = Tail(model);
     if (m.empty()) return NoThinking();
     const std::string_view id = p.id;
@@ -299,7 +377,7 @@ ThinkSpec ModelThinking(const Provider& p, std::string_view model) {
         }
         return t;
     }
-    if (id == "custom") return ByName(m);
+    if (id == "custom" || p.custom) return ByName(m);
     return NoThinking();   // Claude's compatible API ignores it
 }
 
@@ -347,13 +425,16 @@ std::wstring ThinkLevelLabel(ThinkLevel level) {
     return l10n::Get(kLabels[std::clamp(static_cast<int>(level), 0, kThinkLevels - 1)]);
 }
 
-void AddThinking(const Provider& p, ThinkLevel preferred, std::string_view model, json::Value& body) {
-    const ThinkSpec spec = ModelThinking(p, model);
+void AddThinking(const Provider& p, ThinkLevel preferred, std::string_view model, json::Value& body,
+                 const ThinkSpec* override_spec) {
+    const ThinkSpec spec = ModelThinking(p, model, override_spec);
     if (!spec.Adjustable()) return;   // None and Fixed take nothing
     const ThinkLevel level = SnapThinking(spec, preferred);
     const bool off = level == ThinkLevel::Off;
     const bool effort = spec.kind == ThinkKind::Levels;
-    const char* value = ThinkLevelName(level);
+    const int level_index = spec.IndexOf(level);
+    const char* value = level_index >= 0 && !spec.values[level_index].empty() ? spec.values[level_index].c_str()
+                                                                             : ThinkLevelName(level);
     switch (spec.wire) {
     case ThinkWire::ThinkingType: {
         json::Value thinking = json::Value::Object();
@@ -367,6 +448,9 @@ void AddThinking(const Provider& p, ThinkLevel preferred, std::string_view model
         if (!off && effort) body.set("reasoning_effort", value);
         break;
     case ThinkWire::Effort:
+        // An empty off_value (a model the user configured) means 关闭 sends
+        // no field at all, rather than "none" that some gateways refuse.
+        if (off && spec.off_value && *spec.off_value == '\0') break;
         body.set("reasoning_effort", off ? (spec.off_value ? spec.off_value : "none") : value);
         break;
     case ThinkWire::Reasoning: {
@@ -382,11 +466,11 @@ void AddThinking(const Provider& p, ThinkLevel preferred, std::string_view model
     }
 }
 
-std::string WithoutThinking(const Provider& p, std::string body) {
+std::string WithoutThinking(const Provider& p, std::string body, const ThinkSpec* override_spec) {
     json::Value v;
     if (!json::Parse(body, v) || !v.is_object()) return body;
-    if (!ModelThinking(p, v.get_string("model")).Adjustable()) return body;
-    AddThinking(p, ThinkLevel::Off, v.get_string("model"), v);   // Off, or the model's lowest
+    if (!ModelThinking(p, v.get_string("model"), override_spec).Adjustable()) return body;
+    AddThinking(p, ThinkLevel::Off, v.get_string("model"), v, override_spec);   // Off, or the model's lowest
     return json::Serialize(v);
 }
 

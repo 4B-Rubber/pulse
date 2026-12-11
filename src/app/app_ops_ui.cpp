@@ -19,6 +19,7 @@
 #include "../ui/confirm_dialog.h"
 #include "../common/localization.h"
 #include "../common/text_format.h"
+#include "../common/json_value.h"
 #include "../common/path_utils.h"
 #include "../common/diagnostics_exporter.h"
 #include "../common/runtime_log.h"
@@ -31,6 +32,7 @@
 #include "ai_model_key.h"
 #include "ai_model_stream.h"
 #include "ai_providers.h"
+#include "ai_settings.h"
 #include "link_resolve.h"
 #include "locked_item_prompt.h"
 #include "selection_caps.h"
@@ -1619,15 +1621,23 @@ static size_t SubmitBatchRename(AppState& s, const std::vector<std::wstring>& pa
     // Keep the entry visible when enabled but not yet connected.
     if (options.ai_enabled && AiAgentConnected()) {
         options.ai_model = AiChatModelId(s);
-        options.ai_start = [&s](const std::string& body, std::wstring& error) -> std::shared_ptr<ui::BatchRenameAiTask> {
+        const std::wstring ai_model = options.ai_model;
+        options.ai_start = [&s, ai_model](const std::string& body, std::wstring& error) -> std::shared_ptr<ui::BatchRenameAiTask> {
             if (!AiAssistantEnabled(s)) { error = l10n::Get(l10n::StringId::BrAiNoConn); return nullptr; }
             std::wstring key;
             if (!app::ai::LoadModelKey(key)) { error = l10n::Get(l10n::StringId::BrAiNoConn); return nullptr; }
             app::ai::ModelEndpoint endpoint;
             endpoint.base_url = AiAgentBaseUrl();
+            endpoint.wire =
+                app::ai::WireFromProtocol(app::ai::ProviderProtocol(app::ai::CurrentProvider()));
             endpoint.key = std::move(key);
-            auto stream = app::ai::ModelStream::Start(std::move(endpoint),
-                                                      app::ai::WithoutThinking(app::ai::CurrentProvider(), body));
+            const app::ai::Settings settings = app::ai::LoadSettings();
+            const std::string provider_id =
+                settings.assistant.service.empty() ? "deepseek" : settings.assistant.service;
+            const app::ai::ModelPrefs* prefs = app::ai::FindModelFor(settings.assistant, provider_id, json::Utf8(ai_model));
+            auto stream = app::ai::ModelStream::Start(
+                std::move(endpoint),
+                app::ai::WithoutThinking(app::ai::CurrentProvider(), body, prefs ? prefs->ThinkingOverride() : nullptr));
             if (!stream) { error = l10n::Get(l10n::StringId::BrAiErrNetwork); return nullptr; }
             return std::make_shared<BatchRenameAiRequest>(std::move(stream));
         };

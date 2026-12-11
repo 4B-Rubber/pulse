@@ -479,6 +479,9 @@ std::string Body(AppState& s, AiAgent& a) {
     const std::string model = Utf8(AiChatModelId(s));
     const app::ai::Provider& provider = app::ai::CurrentProvider();
     const bool web_enabled = s.aiAssistant.web_search;
+    const app::ai::Settings settings = app::ai::LoadSettings();
+    const std::string provider_id = settings.assistant.service.empty() ? "deepseek" : settings.assistant.service;
+    const app::ai::ModelPrefs* model_prefs = app::ai::FindModelFor(settings.assistant, provider_id, model);
     body.set("model", model);
     json::Value messages = json::Value::Array();
     json::Value sys = json::Value::Object();
@@ -493,7 +496,17 @@ std::string Body(AppState& s, AiAgent& a) {
     sys.set("content", std::move(prompt));
     messages.push(std::move(sys));
     bool compacted = false;
-    const json::Value req_history = app::ai::CompactHistoryForRequest(a.history, 48000, compacted);
+    // A stated context is the budget for what goes out, keeping room for the
+    // answer; without one the long conversation is folded at 48k tokens.
+    size_t budget = 48000;
+    if (model_prefs && model_prefs->context) {
+        const uint64_t reserve = model_prefs->max_output ? model_prefs->max_output : 8192;
+        const uint64_t room = model_prefs->context > reserve + 4096 ? model_prefs->context - reserve - 2048
+                                                                   : model_prefs->context / 2;
+        budget = static_cast<size_t>((std::min)(room, static_cast<uint64_t>(200000)));
+        budget = (std::max)(budget, static_cast<size_t>(8000));
+    }
+    const json::Value req_history = app::ai::CompactHistoryForRequest(a.history, budget, compacted);
     if (compacted && !a.compacted_noted && a.history.size() > 4) {
         a.compacted_noted = true;
         AiBlockView& note = Chat(s).Add(AiBlockKind::Note, Now());
@@ -505,16 +518,18 @@ std::string Body(AppState& s, AiAgent& a) {
     json::Value so = json::Value::Object();
     so.set("include_usage", true);
     body.set("stream_options", std::move(so));
+    if (model_prefs && model_prefs->max_output) body.set("max_tokens", model_prefs->max_output);
     if (a.sent_tools) body.set("tools", Tools(web_enabled));
     // Track A: provider-native web search for chat-only models (no function
     // calling) or when explicitly enabled in ai.json assistant.web_search.native.
     a.sent_native_search = false;
     if (web_enabled && !a.native_search_retried &&
-        (!a.sent_tools || app::ai::LoadSettings().assistant.web_search.native)) {
+        (!a.sent_tools || settings.assistant.web_search.native)) {
         a.sent_native_search = app::ai::AddNativeWebSearch(provider, model, body);
     }
     // Each service takes 思考 in its own field, or not at all (ai_providers.h).
-    app::ai::AddThinking(provider, static_cast<app::ai::ThinkLevel>(std::clamp(s.aiAssistant.think, 0, 6)), model, body);
+    app::ai::AddThinking(provider, static_cast<app::ai::ThinkLevel>(std::clamp(s.aiAssistant.think, 0, 6)), model, body,
+                         model_prefs ? model_prefs->ThinkingOverride() : nullptr);
     return json::Serialize(body);
 }
 
@@ -1646,7 +1661,10 @@ void SendRound(AppState& s) {
         const bool is_anth_host = host.size() >= suffix.size() &&
                                   _wcsicmp(host.c_str() + host.size() - suffix.size(), suffix.c_str()) == 0;
         const bool is_claude_id = std::string_view(app::ai::CurrentProvider().id) == "claude";
-        endpoint.anthropic = is_anth_host || (is_claude_id && endpoint.base_url == AiAgentDefaultBaseUrl());
+        const bool anthropic = app::ai::IsAnthropic(app::ai::CurrentProvider()) || is_anth_host ||
+                               (is_claude_id && endpoint.base_url == AiAgentDefaultBaseUrl());
+        endpoint.wire = anthropic ? app::ai::ModelWire::Anthropic
+                                  : app::ai::WireFromProtocol(app::ai::ProviderProtocol(app::ai::CurrentProvider()));
     }
     a.sent_tools = !app::ai::IsChatOnlyModel(endpoint.base_url, Utf8(AiChatModelId(s)));
     a.stream = app::ai::ModelStream::Start(std::move(endpoint), Body(s, a));
@@ -1681,6 +1699,8 @@ void AiAgentKeyChanged() {
 }
 
 std::wstring AiAgentBaseUrl() {
+    // A service the user added keeps its address in its own record.
+    if (const app::ai::Provider& provider = app::ai::CurrentProvider(); provider.custom) return provider.base_url;
     if (!g_base_loaded) {
         g_base_loaded = true;
         const std::string url = app::ai::LoadSettings().assistant.base_url;

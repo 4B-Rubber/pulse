@@ -41,11 +41,13 @@ struct ThinkSpec {
     ThinkWire wire = ThinkWire::None;
     uint8_t count = 0;                    // levels, ascending
     ThinkLevel levels[kThinkLevels]{};
+    // The value each level sends; empty: the level's own name (ThinkLevelName).
+    std::string values[kThinkLevels];
     ThinkLevel fallback = ThinkLevel::High;   // what the service does unasked (↺)
     const char* off_value = nullptr;      // Effort: the value that means Off
     bool CanOff() const { return count > 0 && levels[0] == ThinkLevel::Off; }
     bool Adjustable() const { return kind == ThinkKind::Toggle || kind == ThinkKind::Levels; }
-    int IndexOf(ThinkLevel level) const;  // -1 when not a level of this model
+    int IndexOf(ThinkLevel level) const;  // -1 when it is not a level of this model
 };
 
 struct Provider {
@@ -55,10 +57,26 @@ struct Provider {
     bool needs_key;            // false: a local service (Ollama)
     bool partial_list;         // GET /models can leave out ids the service takes
     bool more;                 // listed under 更多 rather than on the first screen
+    // A service the user added (ai.json assistant.providers): its own name and
+    // the protocol its address speaks. Null for the built-ins.
+    const wchar_t* display = nullptr;
+    const char* protocol = nullptr;   // null/"openai": chat/completions; "anthropic": /messages
+    bool custom = false;
 };
 
 // The services in tile order: the first screen, then 更多.
 const std::vector<Provider>& Providers();
+// The user's own services, in ai.json order. Stable until ProvidersChanged().
+const std::vector<Provider>& CustomProviders();
+// Built-in first, then the user's; nullptr when neither has the id.
+const Provider* FindProvider(std::string_view id);
+// A service the user added (not one of the built-ins).
+bool CustomProviderId(std::string_view id);
+// True when the provider's address takes Anthropic's /messages protocol.
+bool IsAnthropic(const Provider& p);
+// The wire protocol its address speaks: "openai", "responses", "anthropic"
+// or "gemini" (Claude's own endpoint is anthropic).
+std::string_view ProviderProtocol(const Provider& p);
 // The service with this id; an unknown or empty id is DeepSeek.
 const Provider& ProviderById(std::string_view id);
 bool KnownProvider(std::string_view id);
@@ -79,7 +97,9 @@ inline constexpr wchar_t kNoKeyPlaceholder[] = L"none";
 // The thinking `model` has on service p. A custom service, OpenRouter and the
 // hubs (百炼, 硅基流动, Ollama) go by the model's name; an id nothing matches
 // gets None, so no field is sent that the service could refuse.
-ThinkSpec ModelThinking(const Provider& p, std::string_view model);
+// `override_spec` (ai.json assistant.models[id].thinking) wins over the name
+// table, including an explicit None: the user said what this model takes.
+ThinkSpec ModelThinking(const Provider& p, std::string_view model, const ThinkSpec* override_spec = nullptr);
 // The level of `spec` nearest the preference: the same one, else the closer
 // neighbour (the higher on a tie), never Off unless Off is preferred, and the
 // lowest when Off is preferred but the model cannot stop thinking.
@@ -95,7 +115,8 @@ std::wstring ThinkLevelLabel(ThinkLevel level);
 
 // Adds the preferred level, snapped to the model, to a chat request body in
 // the field the model takes; nothing for None and Fixed.
-void AddThinking(const Provider& p, ThinkLevel preferred, std::string_view model, json::Value& body);
+void AddThinking(const Provider& p, ThinkLevel preferred, std::string_view model, json::Value& body,
+                 const ThinkSpec* override_spec = nullptr);
 // True when the service+model accepts a provider-native web search option on
 // its OpenAI-compatible chat endpoint (Qwen enable_search, OpenRouter web
 // plugin, Zhipu web_search tool).
@@ -106,7 +127,7 @@ bool AddNativeWebSearch(const Provider& p, std::string_view model, json::Value& 
 // A serialized chat request with thinking switched off (or as low as the
 // model goes), for the quick structured asks (批量重命名). Unchanged when it
 // does not parse.
-std::string WithoutThinking(const Provider& p, std::string body);
+std::string WithoutThinking(const Provider& p, std::string body, const ThinkSpec* override_spec = nullptr);
 
 // The address to connect with for this key: 小米 MiMo's Token Plan keys
 // (tp-) take their own host; an sk- key goes back to the usual one. Any other

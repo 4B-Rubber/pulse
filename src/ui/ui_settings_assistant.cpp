@@ -265,8 +265,22 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
                                   compositor_->SmallFormat(), theme.text);
             }
         }
+        if (o.add_provider.right > o.add_provider.left)
+            button(o.add_provider, asst_text::T(I::AsstAddProvider), kAsstAddProvider);
     } else if (v.stage == AsstStage::Setup) {
         divider_below(o.head);
+        if (v.can_delete) {
+            head(o.name_row, nullptr, asst_text::T(I::AsstProviderNameTitle), asst_text::T(I::AsstProviderNameDesc),
+                 o.name_field.left);
+            field(o.name_field, v.name_typed, AsstField::Name);
+            divider_below(o.name_row);
+            head(o.protocol_row, nullptr, asst_text::T(I::AsstProtocolTitle), asst_text::T(I::AsstProtocolDesc),
+                 o.protocol_button.left);
+            button(o.protocol_button,
+                   asst_text::T(v.protocol_anthropic ? I::AsstProtocolAnthropic : I::AsstProtocolOpenAi),
+                   kAsstProtocol);
+            divider_below(o.protocol_row);
+        }
         if (o.key_row.bottom > o.key_row.top) {
             // The link to the key page reads as a link.
             const bool link = !v.console.empty();

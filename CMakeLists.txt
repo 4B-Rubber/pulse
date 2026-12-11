@@ -1654,9 +1654,10 @@ if(TARGET pulse_native)  # its zip round trips run the Rust writer
 endif()
 # Batch 7: Anthropic /v1/messages + Prompt Caching, workflows store, ai.json mcp_servers, live stdio MCP client.
 add_executable(pulse_ai_batch7_test src/bench/ai_batch7_test.cpp src/app/ai_model_stream.cpp
-    src/app/ai_workflow_store.cpp src/app/ai_mcp_client.cpp src/app/ai_settings.cpp src/common/json_value.cpp)
+    src/app/ai_workflow_store.cpp src/app/ai_mcp_client.cpp src/app/ai_settings.cpp src/app/ai_providers.cpp
+    src/common/json_value.cpp)
 target_compile_options(pulse_ai_batch7_test PRIVATE /W4 /permissive- /utf-8)
-target_link_libraries(pulse_ai_batch7_test PRIVATE winhttp shell32 advapi32)
+target_link_libraries(pulse_ai_batch7_test PRIVATE winhttp shell32 advapi32 pulse_localization)
 # Pulse 助手's saved conversations (历史对话): files, list, rename, pin, purge.
 add_executable(pulse_ai_chat_store_test src/bench/ai_chat_store_test.cpp src/app/ai_chat_store.cpp src/app/ai_providers.cpp
     src/app/ai_settings.cpp src/common/json_value.cpp)
@@ -2931,7 +2932,8 @@ add_executable(pulse_tag_rule_roots_test EXCLUDE_FROM_ALL src/bench/tag_rule_roo
 
 
 add_executable(pulse_ai_assistant_settings_cache_test src/bench/ai_assistant_settings_cache_test.cpp
-    src/app/ai_settings.cpp src/common/json_value.cpp)
+    src/app/ai_settings.cpp src/app/ai_providers.cpp src/common/json_value.cpp)
+target_link_libraries(pulse_ai_assistant_settings_cache_test PRIVATE pulse_localization)
 
 add_executable(pulse_resource_reuse_perf EXCLUDE_FROM_ALL src/bench/resource_reuse_perf.cpp src/app/folder_statistics.cpp)
 target_link_libraries(pulse_resource_reuse_perf PRIVATE pulse_fs_watch shell32 advapi32)

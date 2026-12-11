@@ -1473,6 +1473,7 @@ D2D1_RECT_F MainRenderer::SettingsDropdownBounds(const WindowViewModel& vm, int 
     if(index==4) return l.assistant.voice_service;
     if(index==5) return l.assistant.voice_model;
     if(index==6) return l.assistant.voice_mic;
+    if(index==10) return l.assistant.protocol_button;
     return index==0 ? l.effect_choice : index==2 ? l.pack_dl_choice : l.language_choice;
 }
 

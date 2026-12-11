@@ -4997,6 +4997,58 @@ SetupAiDemoReply	IDS_SETUP_AI_DEMO_REPLY	6128	先查看整理方案，再确认�
 SetupAiDemoAction	IDS_SETUP_AI_DEMO_ACTION	6129	查看方案	Review plan	檢視方案
 AsstEnabledTitle	IDS_ASST_ENABLED_TITLE	6130	启用 AI 助手	Enable AI assistant	啟用 AI 助手
 AsstEnabledDesc	IDS_ASST_ENABLED_DESC	6131	关闭后隐藏助手入口并停用 Ctrl+J，已保存的服务和密钥会保留。	Turn off to hide the assistant and disable Ctrl+J. Saved services and keys are kept.	關閉後隱藏助手入口並停用 Ctrl+J，已儲存的服務和金鑰會保留。
+AsstLevelsTitle	IDS_ASST_LEVELS_TITLE	6586	思考档位	Thinking levels	
+AsstLevelsDesc	IDS_ASST_LEVELS_DESC	6587	勾选这个模型支持的档位；一个都不选就不发送思考参数。	Tick the levels this model takes; with none, no thinking parameter is sent.	
+AsstLevelsCount	IDS_ASST_LEVELS_COUNT	6588	{n} 档	{n} levels	
+AsstContextTitle	IDS_ASST_CONTEXT_TITLE	6589	上下文	Context	
+AsstContextDesc	IDS_ASST_CONTEXT_DESC	6590	长对话的压缩预算；不设置则沿用默认。	Budget for long conversations; the default when not set.	
+AsstOutputTitle	IDS_ASST_OUTPUT_TITLE	6591	最大输出	Max output	
+AsstOutputDesc	IDS_ASST_OUTPUT_DESC	6592	作为 max_tokens 发送；自动则由服务决定。	Sent as max_tokens; 自动 leaves it to the service.	
+AsstNotSet	IDS_ASST_NOT_SET	6593	不设置	Not set	
+AsstAuto	IDS_ASST_AUTO	6594	自动	Auto	
+AsstThinkNoneCustom	IDS_ASST_THINK_NONE_CUSTOM	6595	还没有为这个模型设置思考档位；点「模型设置…」可以为每个模型分别设置。	No thinking levels are set for this model yet; use Model settings… to set them per model.	
+AsstAddProvider	IDS_ASST_ADD_PROVIDER	6596	添加自定义模型 API	Add custom model API	
+AsstProviderNameTitle	IDS_ASST_PROVIDER_NAME_TITLE	6597	显示名称	Display name	
+AsstProviderNameDesc	IDS_ASST_PROVIDER_NAME_DESC	6598	在 Pulse 里怎么称呼这个服务	What this service is called in Pulse	
+AsstProtocolTitle	IDS_ASST_PROTOCOL_TITLE	6599	API 协议	API protocol	
+AsstProtocolDesc	IDS_ASST_PROTOCOL_DESC	6600	地址使用 OpenAI Chat Completions 还是 Anthropic Messages	Whether the address speaks OpenAI Chat Completions or Anthropic Messages	
+AsstProtocolOpenAi	IDS_ASST_PROTOCOL_OPENAI	6601	OpenAI Chat Completions	OpenAI Chat Completions	
+AsstProtocolAnthropic	IDS_ASST_PROTOCOL_ANTHROPIC	6602	Anthropic Messages	Anthropic Messages	
+AsstProviderDefaultName	IDS_ASST_PROVIDER_DEFAULT_NAME	6603	自定义服务	Custom service	
+AsstModelSettings	IDS_ASST_MODEL_SETTINGS	6604	模型设置…	Model settings…	
+AsstProviderDialogTitle	IDS_ASST_PROVIDER_DIALOG_TITLE	6605	模型服务设置	Model service settings	
+AsstProviderDialogMessage	IDS_ASST_PROVIDER_DIALOG_MESSAGE	6606	{name} 的地址、密钥与模型目录；每个模型的思考、上下文和输出上限分别设置。	The address, key and model directory of {name}; thinking, context and max output are set per model.	
+AsstAddModel	IDS_ASST_ADD_MODEL	6607	添加	Add	
+AsstRemoveModel	IDS_ASST_REMOVE_MODEL	6608	删除这个模型	Remove this model	
+AsstNewModelId	IDS_ASST_NEW_MODEL_ID	6609	模型 ID	Model ID	
+AsstKeyKeep	IDS_ASST_KEY_KEEP	6610	留空则使用已保存的 Key	Leave empty to keep the saved key	
+AsstModelDir	IDS_ASST_MODEL_DIR	6611	模型	Model	
+AsstModelDirDesc	IDS_ASST_MODEL_DIR_DESC	6612	每个模型单独保存思考、上下文与输出上限	Thinking, context and max output are kept per model	
+AsstNoModels	IDS_ASST_NO_MODELS	6613	还没有模型	No models yet
+AsstProviderId	IDS_ASST_PROVIDER_ID	6614	Provider ID	Provider ID	
+AsstFetchModels	IDS_ASST_FETCH_MODELS	6615	获取可用模型	Fetch available models	
+AsstChooseModels	IDS_ASST_CHOOSE_MODELS	6616	选择模型	Choose models	
+AsstPickMessage	IDS_ASST_PICK_MESSAGE	6617	勾选的模型会加入这个服务的模型目录。	Checked models join this service's model directory.	
+AsstSelectAll	IDS_ASST_SELECT_ALL	6618	全选	Select all	
+AsstSelectNone	IDS_ASST_SELECT_NONE	6619	全不选	Select none	
+AsstApply	IDS_ASST_APPLY	6620	应用	Apply	
+AsstContextWindow	IDS_ASST_CONTEXT_WINDOW	6621	上下文窗口	Context window	
+AsstMaxOutputTokens	IDS_ASST_MAX_OUTPUT_TOKENS	6622	最大输出 token 数	Max output tokens	
+AsstInputType	IDS_ASST_INPUT_TYPE	6623	输入类型	Input type	
+AsstInputText	IDS_ASST_INPUT_TEXT	6624	文本	Text	
+AsstInputImage	IDS_ASST_INPUT_IMAGE	6625	图片	Images	
+AsstReasoning	IDS_ASST_REASONING	6626	推理等级	Reasoning levels	
+AsstApiValue	IDS_ASST_API_VALUE	6627	API 参数值	API value	
+AsstModelEditTitle	IDS_ASST_MODEL_EDIT_TITLE	6628	模型设置	Model settings	
+AsstNoModelsFetched	IDS_ASST_NO_MODELS_FETCHED	6629	还没有读取到模型；点「刷新列表」再试。	No models read yet; try Refresh list.	
+AsstRefreshList	IDS_ASST_REFRESH_LIST	6630	刷新列表	Refresh list	
+AsstEnable	IDS_ASST_ENABLE	6631	启用	On	
+AsstPickerFailed	IDS_ASST_PICKER_FAILED	6632	打不开选择模型的窗口，请重试。	Couldn't open the model picker. Try again.	
+AsstDirEmpty	IDS_ASST_DIR_EMPTY	6633	还没有导入模型；点「获取可用模型」从服务里选。	No models imported yet; use 获取可用模型 to pick them from the service.	
+AsstSaveModelHint	IDS_ASST_SAVE_MODEL_HINT	6634	模型的改动最后点页面下方的「保存」写入。	Model changes are written when you press Save at the bottom.	
+AiAsstSettingsTip	IDS_AI_ASST_SETTINGS_TIP	6635	AI 助手设置	Assistant settings	
+AsstProtocolResponses	IDS_ASST_PROTOCOL_RESPONSES	6636	OpenAI Responses	OpenAI Responses	
+AsstProtocolGemini	IDS_ASST_PROTOCOL_GEMINI	6637	Gemini API	Gemini API	
 AiJumpLatest	IDS_AI_JUMP_LATEST	6244	回到最新	Jump to latest	回到最新
 OpApplyKnownLead	IDS_OP_APPLY_KNOWN_LEAD	6245	对后续冲突执行相同操作（另有 	Apply to later conflicts (	對後續衝突執行相同操作（另有 
 OpApplyKnownEnd	IDS_OP_APPLY_KNOWN_END	6246	 个已知冲突）	 more currently known)	 個已知衝突）

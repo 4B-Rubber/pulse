@@ -123,6 +123,11 @@ enum AssistantHit : int {
     kAsstKeyField = 26,     // a field whose EDIT is hidden: focus it
     kAsstUrlField = 27,
     kAsstModelField = 28,
+    kAsstAddProvider = 33,   // 添加自定义模型 API (tiles)
+    kAsstDeleteProvider = 34,   // Setup: 删除 this service
+    kAsstProtocol = 35,      // Setup: OpenAI / Anthropic
+    kAsstNameField = 36,
+    kAsstModelSettings = 37,   // 模型设置… (the provider/model dialog)
     kAsstTileBase = 100,    // + tile (kAsstTiles first-screen tiles, then 更多's)
     kAsstThinkBase = 200,   // + 思考强度 stop under the pointer
     kAsstOtherBase = 300,   // + 其他已保存的服务 chip
@@ -143,8 +148,8 @@ enum AssistantHit : int {
     kAsstHistKeepBase = 440,   // + 保留时间 segment: 永久, 30 天, 90 天, 1 年
 };
 // Fields the page hosts an EDIT in (MainRenderer::SettingsAssistantField).
-enum class AsstField : uint8_t { Key, Url, Model, VoiceKey, VoiceUrl };
-inline constexpr int kAsstFields = 5;
+enum class AsstField : uint8_t { Key, Url, Model, VoiceKey, VoiceUrl, Name };
+inline constexpr int kAsstFields = 6;
 enum class AsstConn : uint8_t { None, Ok, Failed, Testing };
 // Tiles to pick from, the service being set up, or the one in use.
 enum class AsstStage : uint8_t { Pick, Setup, Connected };
@@ -193,6 +198,11 @@ struct AssistantPageView {
     int think_chosen = 0;              // the stop shown (Toggle: 0 off, 1 on)
     bool think_always = false;         // Levels without 关闭
     std::wstring think_none_model;     // None: the foot says this model does not think
+    // A service the user added: Setup's name and protocol, and 删除.
+    bool can_delete = false;
+    bool protocol_anthropic = false;
+    std::wstring provider_name;
+    bool name_typed = false;
     float think_drag = -1.0f;          // 思考强度 knob held: stops under the pointer, else < 0
     std::wstring key_mask;             // sk-…9832; empty when the service needs none
     std::vector<AsstOtherView> others;
@@ -237,6 +247,9 @@ struct AssistantPageLayout {
     D2D1_RECT_F model_row{}, model_choice{}, model_field{}, model_buttons[2]{};
     D2D1_RECT_F think_row{}, think_toggle{};
     D2D1_RECT_F think_slider{}, think_value{};  // 思考强度: the step slider and its level
+    D2D1_RECT_F add_provider{};
+    D2D1_RECT_F name_row{}, name_field{};
+    D2D1_RECT_F protocol_row{}, protocol_button{};
     float scale = 1.0f;
     D2D1_RECT_F others_row{};
     std::vector<D2D1_RECT_F> others;

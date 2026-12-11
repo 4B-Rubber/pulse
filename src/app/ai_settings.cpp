@@ -3,6 +3,9 @@
 #include "../common/utf8_file.h"
 #include <windows.h>
 
+#include <algorithm>
+#include <vector>
+
 namespace pulse::app::ai {
 namespace {
 
@@ -33,6 +36,7 @@ int EffortFromThinking(int level, const std::string& service) {
 constexpr size_t kMaxClients = 64, kMaxRules = 256, kMaxName = 128;
 constexpr size_t kMaxModels = 64, kMaxCapabilities = 8;
 constexpr size_t kMaxServices = 32;
+constexpr size_t kMaxProviders = 16;
 
 // An address ai.json may carry: http(s), at most 512 bytes.
 bool UsableUrl(std::string_view url) {
@@ -92,6 +96,57 @@ bool SameText(std::wstring_view a, std::wstring_view b) {
 // assistant.models ["<id>"]: what the connection's model card may say about
 // one model. Every field is optional; what is missing stays unstated rather
 // than being guessed.
+const char* WireName(ThinkWire wire) {
+    switch (wire) {
+        case ThinkWire::ThinkingType: return "deepseek";
+        case ThinkWire::EnableThinking: return "enable_thinking";
+        case ThinkWire::Reasoning: return "reasoning";
+        default: return "openai";
+    }
+}
+
+bool WireFromName(std::string_view name, ThinkWire& out) {
+    if (name.empty() || name == "openai" || name == "effort") out = ThinkWire::Effort;
+    else if (name == "deepseek" || name == "thinking") out = ThinkWire::ThinkingType;
+    else if (name == "enable_thinking" || name == "qwen") out = ThinkWire::EnableThinking;
+    else if (name == "reasoning" || name == "openrouter") out = ThinkWire::Reasoning;
+    else return false;
+    return true;
+}
+
+// "thinking": {"format": "openai|deepseek|enable_thinking|reasoning|none",
+// "levels": ["low", "high", ...]}. A model with one level always thinks at it
+// (Fixed: nothing is sent); no level, or "format": "none", means no thinking.
+ThinkSpec ParseThinking(const json::Value& e) {
+    ThinkSpec t;
+    if (e.is_bool()) return t;   // false (true with no levels claims nothing)
+    if (!e.is_object()) return t;
+    const std::string format = e.get_string("format");
+    if (format == "none") return t;
+    ThinkWire wire = ThinkWire::Effort;
+    if (!format.empty() && !WireFromName(format, wire)) return t;
+    std::vector<ThinkLevel> levels;
+    if (const json::Value* list = e.find("levels"); list && list->is_array()) {
+        for (const json::Value& item : list->items()) {
+            ThinkLevel level{};
+            if (!item.is_string() || !ParseThinkLevel(item.as_string(), level)) continue;
+            if (std::find(levels.begin(), levels.end(), level) != levels.end()) continue;
+            levels.push_back(level);
+        }
+    }
+    std::sort(levels.begin(), levels.end(), [](ThinkLevel a, ThinkLevel b) {
+        return static_cast<int>(a) < static_cast<int>(b);
+    });
+    ThinkSpec spec = ThinkingFromLevels(std::move(levels), wire);
+    if (const json::Value* values = e.find("values"); values && values->is_object()) {
+        for (int i = 0; i < spec.count; ++i) {
+            const std::string value = values->get_string(ThinkLevelName(spec.levels[i]));
+            if (!value.empty() && value.size() <= 64) spec.values[i] = value;
+        }
+    }
+    return spec;
+}
+
 ModelPrefs ParseModelPrefs(const json::Value& e) {
     ModelPrefs p;
     const std::wstring name = json::Wide(e.get_string("name"));
@@ -110,6 +165,18 @@ ModelPrefs ParseModelPrefs(const json::Value& e) {
         if (context->get_int(n, 1, 100000000)) p.context = static_cast<uint64_t>(n);
     }
     if (const auto* cost = e.find("cost"); cost && cost->is_number()) p.cost = cost->as_number(0.0);
+    if (const auto* output = e.find("max_output")) {
+        int64_t n = 0;
+        if (output->get_int(n, 1, 2000000)) p.max_output = static_cast<uint64_t>(n);
+    }
+    if (const auto* input = e.find("input"); input && input->is_array()) {
+        for (const json::Value& item : input->items())
+            if (item.is_string() && item.as_string() == "image") p.images = true;
+    }
+    if (const auto* thinking = e.find("thinking")) {
+        p.thinking_set = true;
+        p.thinking = ParseThinking(*thinking);
+    }
     return p;
 }
 
@@ -134,6 +201,86 @@ const ModelPrefs* AssistantPrefs::FindModel(std::string_view id) const {
     for (const ModelRecord& r : models)
         if (r.id == id) return &r.prefs;
     return nullptr;
+}
+
+ModelPrefs* AssistantPrefs::FindOrAddModel(std::string_view id) {
+    for (ModelRecord& r : models)
+        if (r.id == id) return &r.prefs;
+    if (id.empty() || models.size() >= kMaxModels) return nullptr;
+    models.push_back({std::string(id), ModelPrefs{}});
+    return &models.back().prefs;
+}
+
+ThinkSpec ThinkingFromLevels(std::vector<ThinkLevel> levels, ThinkWire wire) {
+    ThinkSpec t;
+    std::sort(levels.begin(), levels.end(), [](ThinkLevel a, ThinkLevel b) {
+        return static_cast<int>(a) < static_cast<int>(b);
+    });
+    levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+    if (levels.empty() || (levels.size() == 1 && levels[0] == ThinkLevel::Off)) return t;
+    const int count = (std::min)(static_cast<int>(levels.size()), kThinkLevels);
+    t.wire = wire;
+    t.count = static_cast<uint8_t>(count);
+    for (int i = 0; i < count; ++i) t.levels[i] = levels[static_cast<size_t>(i)];
+    t.fallback = t.levels[count - 1];
+    t.kind = count == 1 ? ThinkKind::Fixed : ThinkKind::Levels;
+    // 关闭 sends nothing at all for the reasoning_effort dialects: a gateway
+    // that never heard of "none" would refuse the request (dsh's off: "").
+    t.off_value = "";
+    return t;
+}
+
+const ProviderPrefs* FindProviderPrefs(const AssistantPrefs& a, std::string_view id) {
+    for (const ProviderPrefs& p : a.providers)
+        if (p.id == id) return &p;
+    return nullptr;
+}
+
+ProviderPrefs* FindOrAddProviderPrefs(AssistantPrefs& a, std::string_view id) {
+    for (ProviderPrefs& p : a.providers)
+        if (p.id == id) return &p;
+    if (id.empty() || a.providers.size() >= kMaxProviders) return nullptr;
+    a.providers.push_back(ProviderPrefs{std::string(id), std::wstring{}, std::string{}, "openai",
+                                        std::vector<ModelRecord>{}});
+    return &a.providers.back();
+}
+
+const std::vector<ModelRecord>& ModelsForProvider(const AssistantPrefs& a, std::string_view provider) {
+    static const std::vector<ModelRecord> kEmpty;
+    if (const ProviderPrefs* p = FindProviderPrefs(a, provider)) return p->models;
+    if (KnownProvider(provider)) return a.models;
+    return kEmpty;
+}
+
+const ModelPrefs* FindModelFor(const AssistantPrefs& a, std::string_view provider, std::string_view model) {
+    for (const ModelRecord& r : ModelsForProvider(a, provider))
+        if (r.id == model) return &r.prefs;
+    return nullptr;
+}
+
+ModelPrefs* FindOrAddModelFor(AssistantPrefs& a, std::string_view provider, std::string_view model) {
+    ProviderPrefs* found = nullptr;
+    for (ProviderPrefs& candidate : a.providers)
+        if (candidate.id == provider) {
+            found = &candidate;
+            break;
+        }
+    if (found) {
+        if (model.empty()) return nullptr;
+        for (ModelRecord& r : found->models)
+            if (r.id == model) return &r.prefs;
+        if (found->models.size() >= kMaxModels) return nullptr;
+        found->models.push_back({std::string(model), ModelPrefs{}});
+        return &found->models.back().prefs;
+    }
+    if (KnownProvider(provider)) return a.FindOrAddModel(model);
+    ProviderPrefs* p = FindOrAddProviderPrefs(a, provider);
+    if (!p || model.empty()) return nullptr;
+    for (ModelRecord& r : p->models)
+        if (r.id == model) return &r.prefs;
+    if (p->models.size() >= kMaxModels) return nullptr;
+    p->models.push_back({std::string(model), ModelPrefs{}});
+    return &p->models.back().prefs;
 }
 
 Settings ParseSettings(std::string_view utf8, bool* malformed) {
@@ -231,6 +378,62 @@ Settings ParseSettings(std::string_view utf8, bool* malformed) {
                 if (!id.empty() && id.size() <= kMaxName && e && e->is_object())
                     s.assistant.models.push_back({id, ParseModelPrefs(*e)});
             }
+        }
+        // assistant.providers: services the user added, each with its address,
+        // protocol and own model list.
+        if (const auto* list = a->find("providers"); list && list->is_object()) {
+            for (const std::string& id : list->keys()) {
+                if (s.assistant.providers.size() >= kMaxProviders) break;
+                const json::Value* e = list->find(id);
+                if (!UsableServiceId(id) || !e || !e->is_object()) continue;
+                ProviderPrefs pp;
+                pp.id = id;
+                pp.name = json::Wide(e->get_string("name"));
+                if (pp.name.size() > kMaxName) pp.name.resize(kMaxName);
+                const std::string url = e->get_string("base_url");
+                if (UsableUrl(url)) pp.base_url = url;
+                const std::string protocol = e->get_string("protocol");
+                pp.protocol = protocol == "anthropic" || protocol == "responses" || protocol == "gemini"
+                                  ? protocol
+                                  : "openai";
+                if (const auto* models = e->find("models"); models && models->is_object()) {
+                    for (const std::string& mid : models->keys()) {
+                        if (pp.models.size() >= kMaxModels) break;
+                        const json::Value* me = models->find(mid);
+                        if (!mid.empty() && mid.size() <= kMaxName && me && me->is_object())
+                            pp.models.push_back({mid, ParseModelPrefs(*me)});
+                    }
+                }
+                s.assistant.providers.push_back(std::move(pp));
+            }
+        }
+        // The built-in 自定义 slot becomes a service of the user's own once it
+        // has an address or models, so it gets the full provider form too.
+        if (s.assistant.service == "custom" && !FindProviderPrefs(s.assistant, "custom") &&
+            (!s.assistant.base_url.empty() || !s.assistant.models.empty())) {
+            ProviderPrefs pp;
+            pp.id = "custom";
+            if (UsableUrl(s.assistant.base_url)) pp.base_url = s.assistant.base_url;
+            pp.protocol = "openai";
+            pp.models = s.assistant.models;
+            s.assistant.models.clear();
+            s.assistant.base_url.clear();
+            s.assistant.providers.push_back(std::move(pp));
+        }
+        // A service id that is neither built in nor listed (the one custom
+        // address older versions kept) becomes a provider of its own.
+        if (!s.assistant.service.empty() && !KnownProvider(s.assistant.service) &&
+            !FindProviderPrefs(s.assistant, s.assistant.service) &&
+            (!s.assistant.base_url.empty() || !s.assistant.models.empty())) {
+            ProviderPrefs pp;
+            pp.id = s.assistant.service;
+            pp.name = json::Wide(pp.id);
+            if (UsableUrl(s.assistant.base_url)) pp.base_url = s.assistant.base_url;
+            pp.protocol = "openai";
+            pp.models = s.assistant.models;
+            s.assistant.models.clear();
+            s.assistant.base_url.clear();   // the address lives in the provider now
+            s.assistant.providers.push_back(std::move(pp));
         }
         if (const auto* ws = a->find("web_search")) {
             WebSearchPrefs& web = s.assistant.web_search;
@@ -358,9 +561,14 @@ std::string SerializeSettings(const Settings& s) {
         if (!vp.mic.empty()) voice.set("mic", vp.mic);
         assistant.set("voice", std::move(voice));
     }
-    if (!s.assistant.models.empty()) {
+    const auto write_models = [](const std::vector<ModelRecord>& list) {
         json::Value models = json::Value::Object();
-        for (const ModelRecord& r : s.assistant.models) {
+        for (const ModelRecord& r : list) {
+            // A row the user emptied (不设置 on every menu) is not written.
+            const ModelPrefs& p = r.prefs;
+            if (p.name.empty() && p.detail.empty() && p.capabilities.empty() && !p.context && p.cost <= 0.0 &&
+                !p.max_output && !p.thinking_set)
+                continue;
             json::Value e = json::Value::Object();
             if (!r.prefs.name.empty()) e.set("name", json::Utf8(r.prefs.name));
             if (!r.prefs.detail.empty()) e.set("detail", json::Utf8(r.prefs.detail));
@@ -371,9 +579,52 @@ std::string SerializeSettings(const Settings& s) {
             }
             if (r.prefs.context) e.set("context", static_cast<uint64_t>(r.prefs.context));
             if (r.prefs.cost > 0.0) e.set("cost", r.prefs.cost);
+            if (r.prefs.max_output) e.set("max_output", static_cast<uint64_t>(r.prefs.max_output));
+            if (r.prefs.images) {
+                json::Value input = json::Value::Array();
+                input.push(std::string("text"));
+                input.push(std::string("image"));
+                e.set("input", std::move(input));
+            }
+            if (r.prefs.thinking_set) {
+                json::Value thinking = json::Value::Object();
+                if (r.prefs.thinking.kind == ThinkKind::None) {
+                    thinking.set("format", "none");
+                } else {
+                    thinking.set("format", WireName(r.prefs.thinking.wire));
+                    json::Value levels = json::Value::Array();
+                    for (int i = 0; i < r.prefs.thinking.count; ++i)
+                        levels.push(std::string(ThinkLevelName(r.prefs.thinking.levels[i])));
+                    thinking.set("levels", std::move(levels));
+                    json::Value values = json::Value::Object();
+                    bool any = false;
+                    for (int i = 0; i < r.prefs.thinking.count; ++i) {
+                        const char* name = ThinkLevelName(r.prefs.thinking.levels[i]);
+                        if (!r.prefs.thinking.values[i].empty() && r.prefs.thinking.values[i] != name) {
+                            values.set(name, r.prefs.thinking.values[i]);
+                            any = true;
+                        }
+                    }
+                    if (any) thinking.set("values", std::move(values));
+                }
+                e.set("thinking", std::move(thinking));
+            }
             models.set(r.id, std::move(e));
         }
-        assistant.set("models", std::move(models));
+        return models;
+    };
+    if (!s.assistant.models.empty()) assistant.set("models", write_models(s.assistant.models));
+    if (!s.assistant.providers.empty()) {
+        json::Value providers = json::Value::Object();
+        for (const ProviderPrefs& p : s.assistant.providers) {
+            json::Value e = json::Value::Object();
+            if (!p.name.empty()) e.set("name", json::Utf8(p.name));
+            if (!p.base_url.empty()) e.set("base_url", p.base_url);
+            if (p.protocol != "openai" && !p.protocol.empty()) e.set("protocol", p.protocol);
+            if (!p.models.empty()) e.set("models", write_models(p.models));
+            providers.set(p.id, std::move(e));
+        }
+        assistant.set("providers", std::move(providers));
     }
     if (const WebSearchPrefs& ws = s.assistant.web_search; !ws.IsDefault()) {
         json::Value web = json::Value::Object();

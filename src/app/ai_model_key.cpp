@@ -28,7 +28,8 @@ const Slot kSearchSlot{L"search_key.bin", "Pulse.AI.SearchKey.v1", L"Pulse searc
 // DeepSeek keeps the file every earlier version wrote; each other service
 // has its own (model_key_qwen.bin …), so switching back needs no new paste.
 Slot ServiceSlot(std::string_view id) {
-    if (id.empty() || IsDefaultProvider(ProviderById(id)) || !KnownProvider(id))
+    const Provider* provider = FindProvider(id);
+    if (id.empty() || !provider || IsDefaultProvider(*provider))
         return Slot{L"model_key.bin", "Pulse.AI.ModelKey.v1", L"Pulse model key"};
     const std::string name(id);
     return Slot{L"model_key_" + std::wstring(name.begin(), name.end()) + L".bin",

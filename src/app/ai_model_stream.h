@@ -18,11 +18,23 @@
 
 namespace pulse::app::ai {
 
+// The wire protocol an address speaks.
+enum class ModelWire : uint8_t {
+    Chat,        // OpenAI chat/completions (the default)
+    Responses,   // OpenAI /responses
+    Anthropic,   // native /messages
+    Gemini,      // native models/{id}:streamGenerateContent
+};
+
 struct ModelEndpoint {
     std::wstring base_url = L"https://api.deepseek.com";
     std::wstring key;
-    bool anthropic = false;   // true: native Anthropic /v1/messages + Prompt Caching
+    ModelWire wire = ModelWire::Chat;
 };
+
+// "openai" | "responses" | "anthropic" | "gemini"; anything else is chat.
+ModelWire WireFromProtocol(std::string_view protocol);
+const char* ProtocolName(ModelWire wire);
 
 struct ModelToolCall {
     std::string id;
@@ -99,6 +111,52 @@ void CollectModelCitations(std::string_view sse_json, std::vector<ModelCitation>
 // system prompt and tool definitions, multimodal base64 image blocks, and
 // tool_use/tool_result blocks.
 std::string BuildAnthropicRequestBody(std::string_view openai_body);
+
+// The same for OpenAI's /responses endpoint: messages become input items,
+// tools are flat function objects, tool_calls/function results become
+// function_call/function_call_output items, reasoning_effort becomes
+// reasoning.effort and max_tokens becomes max_output_tokens.
+std::string BuildResponsesRequestBody(std::string_view openai_body);
+
+// The same for Gemini's native streamGenerateContent: contents/parts,
+// systemInstruction, functionDeclarations and inlineData for images. `model`
+// is the id the chat body names (the request path needs it).
+std::string BuildGeminiRequestBody(std::string_view openai_body, std::string& model);
+
+// Pure incremental parser for OpenAI /responses SSE `data:` payloads.
+struct ResponsesSseState {
+    std::string content;
+    std::string reasoning;
+    std::string finish_reason;
+    struct ToolAcc {
+        std::string item_id, call_id, name, arguments;
+    };
+    std::vector<ToolAcc> tools;
+    int64_t prompt_tokens = 0;
+    int64_t completion_tokens = 0;
+    bool completed = false;
+    bool failed = false;
+    std::string error_type, error_message;
+
+    bool Feed(std::string_view data_json, std::vector<ModelEvent>& out_deltas);
+    ModelEvent BuildFinished() const;
+};
+
+// Pure incremental parser for Gemini streamGenerateContent SSE payloads.
+struct GeminiSseState {
+    std::string content;
+    std::string reasoning;
+    std::string finish_reason;
+    std::vector<ModelToolCall> tools;
+    int64_t prompt_tokens = 0;
+    int64_t completion_tokens = 0;
+    bool stopped = false;
+    bool failed = false;
+    std::string error_type, error_message;
+
+    bool Feed(std::string_view data_json, std::vector<ModelEvent>& out_deltas);
+    ModelEvent BuildFinished() const;
+};
 
 // Pure incremental parser for Anthropic /v1/messages SSE `data:` payloads.
 struct AnthropicSseState {

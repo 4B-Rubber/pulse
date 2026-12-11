@@ -510,6 +510,8 @@ void AiPanelView::DrawHeader(Compositor* compositor, const AiPanelViewModel& vm,
     close_button_ = D2D1::RectF(bx, cy - bs * 0.5f, bx + bs, cy + bs * 0.5f);
     bx -= bs + 8.0f * s;
     mode_button_ = D2D1::RectF(bx, cy - bs * 0.5f, bx + bs, cy + bs * 0.5f);
+    bx -= bs + 8.0f * s;   // 设置, left of 停靠 and right of 新对话
+    settings_button_ = D2D1::RectF(bx, cy - bs * 0.5f, bx + bs, cy + bs * 0.5f);
     bx -= bs + 8.0f * s;
     new_button_ = D2D1::RectF(bx, cy - bs * 0.5f, bx + bs, cy + bs * 0.5f);
     bx -= bs + 8.0f * s;   // 55 P3: 历史对话, left of 新对话
@@ -520,6 +522,7 @@ void AiPanelView::DrawHeader(Compositor* compositor, const AiPanelViewModel& vm,
     const Button buttons[] = {
         {&hist_button_, AiPanelPart::History, AiIcon::History},
         {&new_button_, AiPanelPart::NewChat, AiIcon::Plus},
+        {&settings_button_, AiPanelPart::Settings, AiIcon::Gear},
         {&mode_button_, AiPanelPart::Mode, mode_ == AiPanelMode::Docked ? AiIcon::Float : AiIcon::Dock},
         {&close_button_, AiPanelPart::Close, AiIcon::ChevronDown},
     };
@@ -1281,6 +1284,7 @@ AiPanelHit AiPanelView::HitTest(float x, float y) const {
     if (!In(panel_rect_, x, y)) return hit;
     if (In(hist_button_, x, y)) return {AiPanelPart::History, -1};
     if (In(new_button_, x, y)) return {AiPanelPart::NewChat, -1};
+    if (In(settings_button_, x, y)) return {AiPanelPart::Settings, -1};
     if (hist_k_ > 0.001f && In(hist_rect_, x, y)) return HistoryHitTest(x, y);
     if (In(mode_button_, x, y)) return {AiPanelPart::Mode, -1};
     if (In(close_button_, x, y)) return {AiPanelPart::Close, -1};

@@ -66,6 +66,17 @@ std::map<std::string, ai::ModelPrefs, std::less<>> g_model_prefs;
 
 const std::vector<std::string>& Listed() { return ai::ListedModels(AiAgentBaseUrl()); }
 
+// The models the service's directory names (模型设置 › 模型目录); the service's
+// own /models list only while the directory is still empty.
+std::vector<std::string> Directory() {
+    const ai::Settings settings = ai::LoadSettings();
+    const std::string provider = settings.assistant.service.empty() ? "deepseek" : settings.assistant.service;
+    std::vector<std::string> ids;
+    for (const ai::ModelRecord& r : ai::ModelsForProvider(settings.assistant, provider)) ids.push_back(r.id);
+    if (ids.empty()) return Listed();
+    return ids;
+}
+
 // The chosen model's place in the list: -1 when the service does not list it.
 int ChosenIndex(const std::vector<std::string>& list) {
     const auto it = std::find(list.begin(), list.end(), g_model);
@@ -74,6 +85,18 @@ int ChosenIndex(const std::vector<std::string>& list) {
 
 // The id a request uses: the chosen one if listed, else the service's first.
 const std::string& CurrentModel() {
+    static std::string fallback;
+    // A curated directory decides; the service's own /models list only when
+    // the directory is empty. A model from another service never sticks.
+    const ai::Settings settings = ai::LoadSettings();
+    const std::string provider = settings.assistant.service.empty() ? "deepseek" : settings.assistant.service;
+    const std::vector<ai::ModelRecord>& dir = ai::ModelsForProvider(settings.assistant, provider);
+    if (!dir.empty()) {
+        for (const ai::ModelRecord& r : dir)
+            if (r.id == g_model) return g_model;
+        fallback = dir.front().id;
+        return fallback;
+    }
     const std::vector<std::string>& list = Listed();
     if (list.empty() || ChosenIndex(list) >= 0) return g_model;
     return list.front();
@@ -91,7 +114,12 @@ std::wstring LevelName(ai::ThinkLevel level) { return ai::ThinkLevelLabel(level)
 // switch, always on, or none. ai.json keeps the level the user prefers and
 // the slider shows the model's nearest one.
 ai::ThinkLevel Preferred(const AiAssistantState& a) { return static_cast<ai::ThinkLevel>(std::clamp(a.think, 0, 6)); }
-ai::ThinkSpec CurrentThinking() { return ai::ModelThinking(ai::CurrentProvider(), CurrentModel()); }
+ai::ThinkSpec CurrentThinking() {
+    const std::string model = CurrentModel();
+    const auto stated = g_model_prefs.find(model);
+    return ai::ModelThinking(ai::CurrentProvider(), model,
+                             stated != g_model_prefs.end() ? stated->second.ThinkingOverride() : nullptr);
+}
 int StopOf(const ai::ThinkSpec& t, ai::ThinkLevel preferred) {
     return (std::max)(t.IndexOf(ai::SnapThinking(t, preferred)), 0);
 }
@@ -138,8 +166,9 @@ void Redraw(AppState& s) {
 // chosen id, the address and effort stay as the panel has them.
 void ReloadModelPrefs() {
     const ai::Settings settings = ai::LoadSettings();
+    const std::string provider = settings.assistant.service.empty() ? "deepseek" : settings.assistant.service;
     g_model_prefs.clear();
-    for (const ai::ModelRecord& r : settings.assistant.models) g_model_prefs[r.id] = r.prefs;
+    for (const ai::ModelRecord& r : ai::ModelsForProvider(settings.assistant, provider)) g_model_prefs[r.id] = r.prefs;
 }
 
 void LoadPrefs(AiAssistantState& a) {
@@ -939,7 +968,7 @@ void OpenServiceSettings(AppState& s) {
 bool HasTip(ui::AiPanelPart part) {
     using P = ui::AiPanelPart;
     return part == P::History || part == P::HistPin || part == P::HistRename || part == P::HistDelete ||
-           part == P::NewChat || part == P::Mode || part == P::Close || part == P::WebSearch || part == P::ActCopy ||
+           part == P::NewChat || part == P::Settings || part == P::Mode || part == P::Close || part == P::WebSearch || part == P::ActCopy ||
            part == P::ActSave || part == P::ActRetry || part == P::ActThumb || part == P::ActThumbDown ||
            part == P::VerPrev || part == P::VerNext || part == P::UserCopy || part == P::UserEdit ||
            part == P::MenuReset || part == P::MenuSlider || AiVoiceHasTip(part);
@@ -953,7 +982,7 @@ void PickModel(AppState& s, const D2D1_RECT_F& box) {
     if (box.right <= box.left || !EnsureMenu(s)) return;
     // ai.json may be edited by hand while Pulse runs: the rows follow it.
     ReloadModelPrefs();
-    const std::vector<std::string>& listed = Listed();
+    const std::vector<std::string> listed = Directory();
     // Before the service listed anything: the chosen one alone.
     const std::vector<std::string> alone{CurrentModel()};
     const std::vector<std::string> rows = listed.empty() ? alone : listed;
@@ -1032,7 +1061,7 @@ void RegenMenu(AppState& s, int block) {
     enum : int { kAgain = 1, kLonger, kShorter, kMore, kModel0 = 10 };
     const std::string current = CurrentModel();
     std::vector<std::string> others;
-    for (const std::string& m : Listed())
+    for (const std::string& m : Directory())
         if (m != current && others.size() < 2) others.push_back(m);
     std::vector<ui::FluentMenuItem> items;
     const auto heading = [&](I id) {
@@ -1370,6 +1399,9 @@ void Activate(AppState& s, const ui::AiPanelHit& hit) {
         s.renderer.AiPanel().ClearSelection();
         s.renderer.AiPanel().Rewake(ui::motion::NowMs());
         a.focus_pending = true;
+        break;
+    case P::Settings:
+        OpenServiceSettings(s);
         break;
     case P::Mode:
         CloseMenu(s);
@@ -1904,6 +1936,7 @@ void FillAiAssistantVm(AppState& s, ui::WindowViewModel& vm) {
                                : part == P::HistRename ? I::Rename
                                : part == P::HistDelete ? I::Delete
                                : part == P::NewChat ? I::AiAsstNewChat
+                               : part == P::Settings ? I::AiAsstSettingsTip
                                : part == P::Close ? I::AiAsstCollapse
                                : part == P::ActCopy || part == P::UserCopy ? I::AiAsstCopy
                                : part == P::ActSave ? I::AiAsstActSave

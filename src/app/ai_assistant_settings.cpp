@@ -7,6 +7,7 @@
 #include "ai_model_list.h"
 #include "ai_model_stream.h"
 #include "ai_pack.h"
+#include "ai_provider_dialog.h"
 #include "ai_providers.h"
 #include "ai_settings.h"
 #include "ai_service.h"
@@ -31,6 +32,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -184,6 +186,7 @@ const ai::ServicePrefs* SavedPrefs(const ai::Settings& settings, std::string_vie
 
 // The address a service would use: the one in use, the remembered one, or its own.
 std::wstring ServiceUrl(const ai::Settings& settings, const ai::Provider& p) {
+    if (p.custom) return p.base_url;
     const ai::Provider& current = ai::ProviderById(settings.assistant.service);
     std::string stored;
     if (current.id == std::string_view(p.id)) stored = settings.assistant.base_url;
@@ -227,6 +230,35 @@ bool SwitchService(const ai::Provider& p, const std::wstring* url, const std::ve
     const ai::Provider& before = ai::ProviderById(a.service);
     std::string remembered_model = a.model;
     std::string address = a.base_url;
+    if (p.custom) {
+        // A service of the user's own keeps its address in its own record.
+        // A list from 连接 decides the model; switching to a saved service
+        // keeps a typed one the service may not list.
+        if (before.id != std::string_view(p.id) && !before.custom) {
+            // Keep what the service being left behind needs to come back.
+            auto& list = a.services;
+            for (auto it = list.begin(); it != list.end();) {
+                if (it->first == before.id || it->first == p.id) it = list.erase(it);
+                else ++it;
+            }
+            list.emplace_back(before.id, ai::ServicePrefs{a.model, a.base_url});
+        }
+        const bool partial = listed == nullptr;
+        a.service = p.id;
+        a.base_url.clear();
+        // A curated directory decides the default model; the probe's list is
+        // only for a service that has no directory yet.
+        std::vector<std::string> dir_ids;
+        for (const ai::ModelRecord& r : ai::ModelsForProvider(a, p.id)) dir_ids.push_back(r.id);
+        const std::vector<std::string> rows =
+            dir_ids.empty() ? (listed ? *listed : ai::ListedModels(p.base_url)) : dir_ids;
+        a.model = rows.empty() ? a.model : ChooseModel(a.model, rows, partial && dir_ids.empty());
+        if (model_out) *model_out = a.model;
+        if (!ai::SaveSettings(settings)) return false;
+        Changed();
+        AiAgentKeyChanged();
+        return true;
+    }
     if (before.id != std::string_view(p.id)) {
         ai::ServicePrefs old{a.model, a.base_url};
         remembered_model.clear();
@@ -316,7 +348,7 @@ void HideEdit(AppState& s, AsstPageUi& u, AsstField f) {
 }
 
 void HideEdits(AppState& s, AsstPageUi& u) {
-    for (AsstField f : {AsstField::Key, AsstField::Url, AsstField::Model}) HideEdit(s, u, f);
+    for (AsstField f : {AsstField::Key, AsstField::Url, AsstField::Model, AsstField::Name}) HideEdit(s, u, f);
 }
 
 void ClearEdit(AsstPageUi& u, AsstField f) {
@@ -359,6 +391,7 @@ EditLook Look(AppState& s) {
 std::wstring Hint(AsstField f) {
     if (f == AsstField::Key || f == AsstField::VoiceKey) return Text(I::AsstKeyPlaceholder);
     if (f == AsstField::Model) return Text(I::AsstModelPlaceholder);
+    if (f == AsstField::Name) return Text(I::AsstProviderDefaultName);
     return L"https://";
 }
 
@@ -376,7 +409,6 @@ void SubmitFrom(AppState& s, AsstPageUi& u, HWND hwnd) {
     else if (hwnd == Edit(u, AsstField::Model)) SaveModel(s, u);
     else if (hwnd == Edit(u, AsstField::Url)) SaveUrl(s, u);
 }
-
 LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
     AppState& s = *reinterpret_cast<AppState*>(ref);
     AsstPageUi* u = Ui(s);
@@ -402,12 +434,21 @@ LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, D
             return 0;
         }
         if (wp == VK_TAB) {
-            // Key → address (when it is a field) and back, in either card.
+            // Through the visible fields of the card in order: name → key →
+            // address (the voice card has only key and address).
             const bool voice = hwnd == Edit(*u, AsstField::VoiceKey) || hwnd == Edit(*u, AsstField::VoiceUrl);
-            HWND key = Edit(*u, voice ? AsstField::VoiceKey : AsstField::Key);
-            HWND url = Edit(*u, voice ? AsstField::VoiceUrl : AsstField::Url);
-            HWND next = hwnd == key ? url : key;
-            if (next && IsWindowVisible(next)) SetFocus(next);
+            std::vector<HWND> order;
+            if (!voice) order.push_back(Edit(*u, AsstField::Name));
+            order.push_back(Edit(*u, voice ? AsstField::VoiceKey : AsstField::Key));
+            order.push_back(Edit(*u, voice ? AsstField::VoiceUrl : AsstField::Url));
+            order.erase(std::remove_if(order.begin(), order.end(), [](HWND h) {
+                return !h || !IsWindowVisible(h);
+            }), order.end());
+            const auto at = std::find(order.begin(), order.end(), hwnd);
+            if (at != order.end() && order.size() > 1) {
+                const size_t next = (static_cast<size_t>(at - order.begin()) + 1) % order.size();
+                SetFocus(order[next]);
+            }
             return 0;
         }
         break;
@@ -600,8 +641,16 @@ void ToSetup(AppState& s, AsstPageUi& u, const ai::Provider& p) {
     if (HWND e = Edit(u, AsstField::Url)) SetWindowTextW(e, ai::IsCustomProvider(p) ? url.c_str() : L"");
     u.lengths[static_cast<int>(AsstField::Url)] = ai::IsCustomProvider(p) ? static_cast<int>(url.size()) : 0;
     u.url_editing = ai::IsCustomProvider(p);
-    if (p.needs_key) Focus(u, AsstField::Key);
-    else if (u.url_editing) Focus(u, AsstField::Url);
+    if (p.custom) {
+        const std::wstring name = ai::ProviderName(p);
+        if (HWND e = Edit(u, AsstField::Name)) SetWindowTextW(e, name.c_str());
+        u.lengths[static_cast<int>(AsstField::Name)] = static_cast<int>(name.size());
+        Focus(u, AsstField::Name);
+    } else if (p.needs_key) {
+        Focus(u, AsstField::Key);
+    } else if (u.url_editing) {
+        Focus(u, AsstField::Url);
+    }
 }
 
 // A service whose key is stored: straight to it.
@@ -622,6 +671,7 @@ void ConnectDone(AppState& s, AsstPageUi& u, ai::ModelProbe result) {
     u.connecting = false;
     Changed();
     const ai::Provider& p = ai::ProviderById(u.pick);
+    const std::string provider_id = p.id;
     const bool listed = result.http_status == 200;
     const bool unlisted = !listed && p.partial_list && (result.http_status == 404 || result.http_status == 405);
     if (!listed && !unlisted) {
@@ -633,8 +683,31 @@ void ConnectDone(AppState& s, AsstPageUi& u, ai::ModelProbe result) {
     std::wstring key = p.needs_key ? Trim(EditText(Edit(u, AsstField::Key))) : std::wstring(ai::kNoKeyPlaceholder);
     const bool saved = !key.empty() && ai::SaveServiceKey(p.id, key);
     Wipe(key);
+    // A service of the user's own keeps its name and address in its record.
+    if (p.custom) {
+        bool malformed = false;
+        ai::Settings settings = ai::LoadSettings(&malformed);
+        if (!malformed) {
+            if (ai::ProviderPrefs* pp = ai::FindOrAddProviderPrefs(settings.assistant, p.id)) {
+                const std::wstring name = Trim(EditText(Edit(u, AsstField::Name)));
+                if (!name.empty()) pp->name = name;
+                pp->base_url = json::Utf8(u.job_url);
+                (void)ai::SaveSettings(settings);
+            }
+        }
+    }
     std::string model;
     const std::vector<std::string> none;
+    // A new service that lists nothing (Anthropic's /models is 404): no model
+    // carries over from the last service; ask for one. A reconnect keeps it.
+    if (p.custom && !listed && ai::LoadSettings().assistant.service != p.id) {
+        bool bad = false;
+        ai::Settings clear_model = ai::LoadSettings(&bad);
+        if (!bad) {
+            clear_model.assistant.model.clear();
+            (void)ai::SaveSettings(clear_model);
+        }
+    }
     if (!saved || !SwitchService(p, &u.job_url, listed ? &result.models : &none, &model)) {
         u.error_title = Text(I::AiConnErrSave);
         u.error_sub = Text(I::AiConnErrSaveSub);
@@ -660,6 +733,14 @@ void ConnectDone(AppState& s, AsstPageUi& u, ai::ModelProbe result) {
         u.fresh = ok + Fill(std::move(detail), L"{model}", json::Wide(model));
     }
     AiAssistantPrefsChanged(s);
+    // A service of the user's own with no models yet: straight into the model
+    // directory, so importing models is the next click instead of a hunt.
+    {
+        const ai::Settings after = ai::LoadSettings();
+        if (ai::CustomProviderId(provider_id) && after.assistant.service == provider_id &&
+            ai::ModelsForProvider(after.assistant, provider_id).empty())
+            ShowAiProviderDialog(s);
+    }
     Redraw(s);
 }
 
@@ -683,6 +764,7 @@ void Connect(AppState& s, AsstPageUi& u) {
     ai::ModelEndpoint endpoint;
     endpoint.base_url = u.url_editing ? TidyUrl(EditText(Edit(u, AsstField::Url)))
                                       : ServiceUrl(ai::LoadSettings(), p);
+    endpoint.wire = ai::WireFromProtocol(ai::ProviderProtocol(p));
     if (endpoint.base_url.empty()) {
         Focus(u, AsstField::Url);
         return;
@@ -720,16 +802,20 @@ void StartTest(AppState& s) {
     if (g_testing.exchange(true)) return;
     ai::ModelEndpoint endpoint;
     endpoint.base_url = AiAgentBaseUrl();
+    endpoint.wire = ai::WireFromProtocol(ai::ProviderProtocol(ai::CurrentProvider()));
     if (!ai::LoadModelKey(endpoint.key) || endpoint.key.empty()) {
         g_testing.store(false);
         return;
     }
     const HWND hwnd = s.hwnd;
+    const bool anthropic = endpoint.wire == ai::ModelWire::Anthropic;
     try {
-        std::thread([hwnd, endpoint = std::move(endpoint)]() mutable {
+        std::thread([hwnd, anthropic, endpoint = std::move(endpoint)]() mutable {
             const std::wstring url = endpoint.base_url;
             const ai::ModelProbe result = ai::ProbeModelService(std::move(endpoint));   // wipes the key
-            const bool ok = result.http_status == 200;
+            // An Anthropic address has no /models: 404 means it answered.
+            const bool ok = result.http_status == 200 ||
+                            (anthropic && (result.http_status == 404 || result.http_status == 405));
             if (ok) ai::StoreListedModels(url, result.models, result.chat_only, true);
             NoteAssistantConnection(ok, result.ms);
             g_testing.store(false);
@@ -746,6 +832,21 @@ void SaveUrl(AppState& s, AsstPageUi& u) {
     const ai::Provider& p = ai::CurrentProvider();
     const std::wstring url = TidyUrl(EditText(Edit(u, AsstField::Url)));
     if (url.empty()) return;
+    if (p.custom) {
+        bool malformed = false;
+        ai::Settings settings = ai::LoadSettings(&malformed);
+        if (malformed) return;
+        ai::ProviderPrefs* pp = ai::FindOrAddProviderPrefs(settings.assistant, p.id);
+        if (!pp) return;
+        pp->base_url = json::Utf8(url);
+        if (!ai::SaveSettings(settings)) return;
+        AiAgentKeyChanged();
+        u.url_editing = false;
+        HideEdit(s, u, AsstField::Url);
+        StartTest(s);
+        Redraw(s);
+        return;
+    }
     const std::wstring own = p.base_url;
     const std::string stored = url == own ? std::string() : json::Utf8(url);
     if (!UpdateAssistant([&](ai::AssistantPrefs& a) { a.base_url = stored; })) return;
@@ -759,7 +860,19 @@ void SaveUrl(AppState& s, AsstPageUi& u) {
 void SaveModel(AppState& s, AsstPageUi& u) {
     std::string model = json::Utf8(Trim(EditText(Edit(u, AsstField::Model))));
     if (model.empty() || model.size() > 200) return;
-    if (!UpdateAssistant([&](ai::AssistantPrefs& a) { a.model = model; })) return;
+    const ai::Settings settings = ai::LoadSettings();
+    const std::string provider = settings.assistant.service.empty() ? "deepseek" : settings.assistant.service;
+    if (!UpdateAssistant([&](ai::AssistantPrefs& a) {
+            a.model = model;
+            // A typed id joins the directory, so the model list stays the one
+            // this service actually offers.
+            if (ai::ModelPrefs* p = ai::FindOrAddModelFor(a, provider, model)) {
+                if (p->name.empty()) p->name = json::Wide(model);
+                if (!p->context) p->context = 128000;
+                if (!p->max_output) p->max_output = 8192;
+            }
+        }))
+        return;
     u.model_editing = false;
     u.fresh.clear();
     HideEdit(s, u, AsstField::Model);
@@ -777,7 +890,10 @@ void CancelEditing(AppState& s, AsstPageUi& u) {
 
 // 思考 as the default model takes it, and the level the user prefers.
 ai::ThinkSpec DefaultModelThinking(const ai::Settings& settings) {
-    return ai::ModelThinking(ai::CurrentProvider(), settings.assistant.model);
+    const std::string provider = settings.assistant.service.empty() ? "deepseek" : settings.assistant.service;
+    const ai::ModelPrefs* prefs = ai::FindModelFor(settings.assistant, provider, settings.assistant.model);
+    return ai::ModelThinking(ai::CurrentProvider(), settings.assistant.model,
+                             prefs ? prefs->ThinkingOverride() : nullptr);
 }
 ai::ThinkLevel PreferredThinking(const ai::Settings& settings) {
     return static_cast<ai::ThinkLevel>(std::clamp(settings.assistant.thinking, 0, 6));
@@ -804,9 +920,18 @@ int Dropdown(AppState& s, int index, std::vector<ui::FluentMenuItem> items) {
 
 // 默认模型: the service's models, then 手动输入模型名….
 void ModelMenu(AppState& s, AsstPageUi& u) {
-    const std::string current = ai::LoadSettings().assistant.model;
-    std::vector<std::string> ids = ai::ListedModels(AiAgentBaseUrl());
-    if (!current.empty() && std::find(ids.begin(), ids.end(), current) == ids.end()) ids.insert(ids.begin(), current);
+    const ai::Settings settings = ai::LoadSettings();
+    const std::string current = settings.assistant.model;
+    const std::string provider = settings.assistant.service.empty() ? "deepseek" : settings.assistant.service;
+    // The directory is the service's model list; its /models list only shows
+    // while the directory is still empty.
+    std::vector<std::string> ids;
+    for (const ai::ModelRecord& r : ai::ModelsForProvider(settings.assistant, provider)) ids.push_back(r.id);
+    if (ids.empty()) {
+        ids = ai::ListedModels(AiAgentBaseUrl());
+        if (!current.empty() && std::find(ids.begin(), ids.end(), current) == ids.end())
+            ids.insert(ids.begin(), current);
+    }
     std::vector<ui::FluentMenuItem> items;
     for (size_t i = 0; i < ids.size(); ++i) {
         ui::FluentMenuItem item;
@@ -837,6 +962,88 @@ void ModelMenu(AppState& s, AsstPageUi& u) {
             AiAssistantPrefsChanged(s);
         }
     }
+}
+
+// A free id for a new service of the user's own.
+std::string NewProviderId(const ai::AssistantPrefs& a) {
+    for (int n = 1; n <= 99; ++n) {
+        const std::string id = "custom-" + std::to_string(n);
+        if (!ai::KnownProvider(id) && !ai::FindProviderPrefs(a, id)) return id;
+    }
+    return {};
+}
+
+// 添加自定义模型 API: a record of its own, then its address, protocol and key.
+void AddProvider(AppState& s, AsstPageUi& u) {
+    bool malformed = false;
+    ai::Settings settings = ai::LoadSettings(&malformed);
+    if (malformed) return;
+    const std::string id = NewProviderId(settings.assistant);
+    if (id.empty()) return;
+    ai::ProviderPrefs* pp = ai::FindOrAddProviderPrefs(settings.assistant, id);
+    if (!pp) return;
+    pp->name = Text(I::AsstProviderDefaultName) + L" " + std::to_wstring(settings.assistant.providers.size());
+    pp->protocol = "openai";
+    if (!ai::SaveSettings(settings)) return;
+    AiAgentKeyChanged();   // the tile list and ProviderById see the new record
+    ToSetup(s, u, ai::ProviderById(id));
+    Changed();
+    Redraw(s);
+}
+
+void DeleteProvider(AppState& s, AsstPageUi& u) {
+    const std::string id = u.pick;
+    if (id.empty() || !ai::CustomProviderId(id)) return;
+    bool malformed = false;
+    ai::Settings settings = ai::LoadSettings(&malformed);
+    if (malformed) return;
+    auto& list = settings.assistant.providers;
+    list.erase(std::remove_if(list.begin(), list.end(),
+                              [&](const ai::ProviderPrefs& p) { return p.id == id; }),
+               list.end());
+    if (settings.assistant.service == id) {
+        settings.assistant.service.clear();
+        settings.assistant.model = "deepseek-flash";
+        settings.assistant.base_url.clear();
+    }
+    if (!ai::SaveSettings(settings)) return;
+    (void)ai::ClearServiceKey(id);
+    AiAgentKeyChanged();
+    AiAssistantPrefsChanged(s);
+    ToPick(s, u);
+    Changed();
+    Redraw(s);
+}
+
+// API 协议: OpenAI Chat Completions or Anthropic Messages.
+void ProtocolMenu(AppState& s, AsstPageUi& u) {
+    const ai::Provider& p = ai::ProviderById(u.pick);
+    if (!p.custom) return;
+    std::vector<ui::FluentMenuItem> items;
+    ui::FluentMenuItem openai;
+    openai.command = 1;
+    openai.text = Text(I::AsstProtocolOpenAi);
+    openai.radio_group = true;
+    openai.radio = !ai::IsAnthropic(p);
+    items.push_back(std::move(openai));
+    ui::FluentMenuItem anthropic;
+    anthropic.command = 2;
+    anthropic.text = Text(I::AsstProtocolAnthropic);
+    anthropic.radio_group = true;
+    anthropic.radio = ai::IsAnthropic(p);
+    items.push_back(std::move(anthropic));
+    const int command = Dropdown(s, 10, std::move(items));
+    if (command < 1 || command > 2) return;
+    bool malformed = false;
+    ai::Settings settings = ai::LoadSettings(&malformed);
+    if (malformed) return;
+    ai::ProviderPrefs* pp = ai::FindOrAddProviderPrefs(settings.assistant, p.id);
+    if (!pp) return;
+    pp->protocol = command == 2 ? "anthropic" : "openai";
+    if (!ai::SaveSettings(settings)) return;
+    AiAgentKeyChanged();
+    Changed();
+    Redraw(s);
 }
 
 // ---- 语音输入 ---------------------------------------------------------------
@@ -1223,11 +1430,15 @@ void SetVoicePause(AppState& s, int segment) {
     (void)SaveVoice(s, voice);
 }
 
-// The page's tiles: the first screen, then 更多.
+// The page's tiles: the first screen, then 更多, then the user's own services.
 std::vector<const ai::Provider*> TileOrder() {
+    const bool custom_record = ai::CustomProviderId("custom");
     std::vector<const ai::Provider*> order;
-    for (const ai::Provider& p : ai::Providers()) if (!p.more) order.push_back(&p);
-    for (const ai::Provider& p : ai::Providers()) if (p.more) order.push_back(&p);
+    for (const ai::Provider& p : ai::Providers())
+        if (!p.more && !(custom_record && std::string_view(p.id) == "custom")) order.push_back(&p);
+    for (const ai::Provider& p : ai::Providers())
+        if (p.more && !(custom_record && std::string_view(p.id) == "custom")) order.push_back(&p);
+    for (const ai::Provider& p : ai::CustomProviders()) order.push_back(&p);
     return order;
 }
 
@@ -1269,10 +1480,20 @@ void Refresh(Cached& cache) {
         tile.saved = ai::HasServiceKey(p->id);
         v.tiles.push_back(std::move(tile));
     }
-    v.model = json::Wide(settings.assistant.model);
+    const std::string provider = settings.assistant.service.empty() ? "deepseek" : settings.assistant.service;
+    // A curated directory decides; a model left over from another service is
+    // shown (and used) as the directory's first.
+    const std::vector<ai::ModelRecord>& dir = ai::ModelsForProvider(settings.assistant, provider);
+    std::string shown_model = settings.assistant.model;
+    if (!dir.empty() &&
+        std::none_of(dir.begin(), dir.end(), [&](const ai::ModelRecord& r) { return r.id == shown_model; }))
+        shown_model = dir.front().id;
+    v.model = json::Wide(shown_model);
     // 思考强度 follows the default model: its levels, a switch, 始终思考, or
     // nothing (the foot says why).
-    const ai::ThinkSpec think = ai::ModelThinking(current, settings.assistant.model);
+    const ai::ModelPrefs* model_prefs = ai::FindModelFor(settings.assistant, provider, shown_model);
+    const ai::ThinkSpec think = ai::ModelThinking(current, shown_model,
+                                                  model_prefs ? model_prefs->ThinkingOverride() : nullptr);
     const ai::ThinkLevel level = ai::SnapThinking(think, PreferredThinking(settings));
     switch (think.kind) {
         case ai::ThinkKind::Levels:
@@ -1366,6 +1587,10 @@ void FillAssistantSettingsVm(AppState& s, ui::WindowViewModel& vm) {
     v.sub = ai::ProviderSub(p);
     v.needs_key = p.needs_key;
     v.custom = ai::IsCustomProvider(p);
+    v.can_delete = v.custom && u.stage == AsstStage::Setup;
+    v.protocol_anthropic = ai::IsAnthropic(p);
+    v.provider_name = p.custom ? ai::ProviderName(p) : std::wstring();
+    v.name_typed = u.lengths[static_cast<int>(AsstField::Name)] > 0;
     v.console = p.key_url && *p.key_url ? ai::ModelHost(p.key_url) : std::wstring();
     if (u.stage == AsstStage::Setup) {
         v.url = cache.SetupUrl(p.id);
@@ -1567,6 +1792,11 @@ void AssistantSettingsClick(AppState& s, int target) {
     case ui::kAsstModelCancel: CancelEditing(s, u); break;
     case ui::kAsstModelSave: SaveModel(s, u); break;
     case ui::kAsstModel: ModelMenu(s, u); break;
+    case ui::kAsstAddProvider: AddProvider(s, u); break;
+    case ui::kAsstDeleteProvider: DeleteProvider(s, u); break;
+    case ui::kAsstProtocol: ProtocolMenu(s, u); break;
+    case ui::kAsstNameField: Focus(u, AsstField::Name); break;
+    case ui::kAsstModelSettings: ShowAiProviderDialog(s); break;
     case ui::kAsstThinkToggle: {
         const ai::Settings settings = ai::LoadSettings();
         const bool on = ai::ThinksAt(DefaultModelThinking(settings), PreferredThinking(settings));

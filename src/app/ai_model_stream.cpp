@@ -262,10 +262,16 @@ void Run(std::shared_ptr<ModelStream::Shared> sh, ModelEndpoint endpoint, std::s
         Push(*sh, Failure(0, GetLastError(), "network", {}));
         return;
     }
-    if (endpoint.anthropic) {
-        body = BuildAnthropicRequestBody(body);
-    }
-    const std::wstring path = endpoint.anthropic ? (url.path + L"/messages") : (url.path + L"/chat/completions");
+    std::string send_body = body;
+    std::string gemini_model;
+    if (endpoint.wire == ModelWire::Anthropic) send_body = BuildAnthropicRequestBody(body);
+    else if (endpoint.wire == ModelWire::Responses) send_body = BuildResponsesRequestBody(body);
+    else if (endpoint.wire == ModelWire::Gemini) send_body = BuildGeminiRequestBody(body, gemini_model);
+    std::wstring path = url.path + L"/chat/completions";
+    if (endpoint.wire == ModelWire::Anthropic) path = url.path + L"/messages";
+    else if (endpoint.wire == ModelWire::Responses) path = url.path + L"/responses";
+    else if (endpoint.wire == ModelWire::Gemini)
+        path = url.path + L"/models/" + json::Wide(gemini_model) + L":streamGenerateContent?alt=sse";
     HINTERNET request = WinHttpOpenRequest(connection.value, L"POST", path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                            WINHTTP_DEFAULT_ACCEPT_TYPES, url.secure ? WINHTTP_FLAG_SECURE : 0);
     if (!request) {
@@ -291,14 +297,17 @@ void Run(std::shared_ptr<ModelStream::Shared> sh, ModelEndpoint endpoint, std::s
     } request_guard{*sh};
 
     std::wstring headers = L"Content-Type: application/json\r\nAccept: text/event-stream\r\n";
-    if (endpoint.anthropic) {
+    if (endpoint.wire == ModelWire::Anthropic) {
         headers += L"x-api-key: " + endpoint.key + L"\r\nanthropic-version: 2023-06-01\r\n";
+    } else if (endpoint.wire == ModelWire::Gemini) {
+        headers += L"x-goog-api-key: " + endpoint.key + L"\r\n";
     } else {
         headers += L"Authorization: Bearer " + endpoint.key + L"\r\n";
     }
     SecureZeroMemory(endpoint.key.data(), endpoint.key.size() * sizeof(wchar_t));
-    const BOOL sent = WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(headers.size()), body.data(),
-                                         static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0);
+    const BOOL sent = WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(headers.size()),
+                                         send_body.data(), static_cast<DWORD>(send_body.size()),
+                                         static_cast<DWORD>(send_body.size()), 0);
     SecureZeroMemory(headers.data(), headers.size() * sizeof(wchar_t));
     if (!sent || !WinHttpReceiveResponse(request, nullptr)) {
         const DWORD error = GetLastError();
@@ -313,6 +322,8 @@ void Run(std::shared_ptr<ModelStream::Shared> sh, ModelEndpoint endpoint, std::s
     std::string error_body;
     Assembler acc;
     AnthropicSseState anth;
+    ResponsesSseState resp;
+    GeminiSseState gem;
     bool finished = false;
     std::vector<char> buffer(16 * 1024);
     for (;;) {
@@ -339,11 +350,27 @@ void Run(std::shared_ptr<ModelStream::Shared> sh, ModelEndpoint endpoint, std::s
                 finished = true;
                 break;
             }
-            if (endpoint.anthropic) {
+            if (endpoint.wire == ModelWire::Anthropic) {
                 std::vector<ModelEvent> deltas;
                 anth.Feed(line, deltas);
                 for (ModelEvent& ev : deltas) Push(*sh, std::move(ev));
                 if (anth.message_stopped) {
+                    finished = true;
+                    break;
+                }
+            } else if (endpoint.wire == ModelWire::Responses) {
+                std::vector<ModelEvent> deltas;
+                resp.Feed(line, deltas);
+                for (ModelEvent& ev : deltas) Push(*sh, std::move(ev));
+                if (resp.completed || resp.failed) {
+                    finished = true;
+                    break;
+                }
+            } else if (endpoint.wire == ModelWire::Gemini) {
+                std::vector<ModelEvent> deltas;
+                gem.Feed(line, deltas);
+                for (ModelEvent& ev : deltas) Push(*sh, std::move(ev));
+                if (gem.stopped || gem.failed) {
                     finished = true;
                     break;
                 }
@@ -361,12 +388,36 @@ void Run(std::shared_ptr<ModelStream::Shared> sh, ModelEndpoint endpoint, std::s
         Push(*sh, Failure(static_cast<int>(status), 0, std::move(type), std::move(message)));
         return;
     }
-    if (endpoint.anthropic) {
+    if (endpoint.wire == ModelWire::Anthropic) {
         if (!finished && anth.finish_reason.empty()) {
             Push(*sh, Failure(0, ERROR_HANDLE_EOF, "incomplete", "The answer ended early."));
             return;
         }
         Push(*sh, anth.BuildFinished());
+        return;
+    }
+    if (endpoint.wire == ModelWire::Responses) {
+        if (resp.failed) {
+            Push(*sh, Failure(0, 0, resp.error_type.empty() ? "error" : resp.error_type, resp.error_message));
+            return;
+        }
+        if (!finished && !resp.completed) {
+            Push(*sh, Failure(0, ERROR_HANDLE_EOF, "incomplete", "The answer ended early."));
+            return;
+        }
+        Push(*sh, resp.BuildFinished());
+        return;
+    }
+    if (endpoint.wire == ModelWire::Gemini) {
+        if (gem.failed) {
+            Push(*sh, Failure(0, 0, gem.error_type.empty() ? "error" : gem.error_type, gem.error_message));
+            return;
+        }
+        if (!finished && !gem.stopped && gem.finish_reason.empty()) {
+            Push(*sh, Failure(0, ERROR_HANDLE_EOF, "incomplete", "The answer ended early."));
+            return;
+        }
+        Push(*sh, gem.BuildFinished());
         return;
     }
     if (!finished && acc.finish.empty()) {
@@ -444,10 +495,17 @@ ModelProbe ProbeModelService(ModelEndpoint endpoint) {
         probe.win32_error = GetLastError();
         return probe;
     }
-    std::wstring headers = L"Accept: application/json\r\nAuthorization: Bearer " + endpoint.key + L"\r\n";
+    std::wstring headers = L"Accept: application/json\r\n";
+    if (endpoint.wire == ModelWire::Anthropic) {
+        headers += L"x-api-key: " + endpoint.key + L"\r\nanthropic-version: 2023-06-01\r\n";
+    } else if (endpoint.wire == ModelWire::Gemini) {
+        headers += L"x-goog-api-key: " + endpoint.key + L"\r\n";
+    } else {
+        headers += L"Authorization: Bearer " + endpoint.key + L"\r\n";
+    }
     // Anthropic lists its models only to its own key header (chat takes the bearer).
     const std::wstring anthropic = L"api.anthropic.com";
-    if (url.host.size() >= anthropic.size() &&
+    if (endpoint.wire != ModelWire::Anthropic && url.host.size() >= anthropic.size() &&
         url.host.compare(url.host.size() - anthropic.size(), anthropic.size(), anthropic) == 0)
         headers += L"x-api-key: " + endpoint.key + L"\r\nanthropic-version: 2023-06-01\r\n";
     const BOOL sent = WinHttpSendRequest(request.value, headers.c_str(), static_cast<DWORD>(headers.size()),
@@ -472,10 +530,17 @@ ModelProbe ProbeModelService(ModelEndpoint endpoint) {
     probe.ms = static_cast<uint32_t>(GetTickCount64() - started);
     if (status == 200) {
         json::Value v;
-        if (json::Parse(body, v) && v.is_object())
-            if (const json::Value* data = v.find("data"); data && data->is_array())
-                for (const json::Value& m : data->items()) {
+        if (json::Parse(body, v) && v.is_object()) {
+            const json::Value* list = v.find("data");
+            if (!list && endpoint.wire == ModelWire::Gemini) list = v.find("models");
+            if (list && list->is_array())
+                for (const json::Value& m : list->items()) {
                     std::string id = m.get_string("id");
+                    if (id.empty()) {
+                        id = m.get_string("name");   // Gemini: "models/gemini-2.5-pro"
+                        const std::string prefix = "models/";
+                        if (id.rfind(prefix, 0) == 0) id.erase(0, prefix.size());
+                    }
                     if (id.empty()) continue;
                     // OpenRouter: supported_parameters without "tools" (仅聊天).
                     if (const json::Value* params = m.find("supported_parameters"); params && params->is_array()) {
@@ -486,6 +551,7 @@ ModelProbe ProbeModelService(ModelEndpoint endpoint) {
                     }
                     probe.models.push_back(std::move(id));
                 }
+        }
     } else {
         ReadError(body, probe.error_type, probe.error_message);
     }
@@ -503,13 +569,361 @@ void CollectModelCitations(std::string_view sse_json, std::vector<ModelCitation>
     ExtractCitationsFromObject(v, out);
 }
 
+ModelWire WireFromProtocol(std::string_view protocol) {
+    if (protocol == "responses") return ModelWire::Responses;
+    if (protocol == "anthropic") return ModelWire::Anthropic;
+    if (protocol == "gemini") return ModelWire::Gemini;
+    return ModelWire::Chat;
+}
+
+const char* ProtocolName(ModelWire wire) {
+    switch (wire) {
+    case ModelWire::Responses: return "responses";
+    case ModelWire::Anthropic: return "anthropic";
+    case ModelWire::Gemini: return "gemini";
+    default: return "openai";
+    }
+}
+
+namespace {
+
+// The text of a chat message's `content`: a string, or the text parts of an
+// array (images and other parts are skipped).
+std::string MessageText(const json::Value* content) {
+    if (!content) return {};
+    if (content->is_string()) return content->as_string();
+    if (!content->is_array()) return {};
+    std::string text;
+    for (const json::Value& part : content->items()) {
+        if (!part.is_object()) continue;
+        const std::string type = part.get_string("type");
+        if (type == "text" || type == "input_text" || type == "output_text") {
+            const std::string piece = part.get_string("text");
+            if (!piece.empty()) {
+                if (!text.empty()) text += "\n";
+                text += piece;
+            }
+        }
+    }
+    return text;
+}
+
+void AppendMessages(const json::Value* messages, std::string& instructions, json::Value& input) {
+    if (!messages || !messages->is_array()) return;
+    for (const json::Value& m : messages->items()) {
+        const std::string role = m.get_string("role");
+        const json::Value* content = m.find("content");
+        if (role == "system" || role == "developer") {
+            const std::string text = MessageText(content);
+            if (!text.empty()) {
+                if (!instructions.empty()) instructions += "\n\n";
+                instructions += text;
+            }
+            continue;
+        }
+        if (role == "tool") {
+            json::Value item = json::Value::Object();
+            item.set("type", "function_call_output");
+            item.set("call_id", m.get_string("tool_call_id"));
+            item.set("output", MessageText(content));
+            input.push(std::move(item));
+            continue;
+        }
+        if (role == "assistant") {
+            const std::string text = MessageText(content);
+            if (!text.empty()) {
+                json::Value item = json::Value::Object();
+                item.set("role", "assistant");
+                item.set("content", text);
+                input.push(std::move(item));
+            }
+            if (const json::Value* calls = m.find("tool_calls"); calls && calls->is_array()) {
+                for (const json::Value& call : calls->items()) {
+                    const json::Value* fn = call.find("function");
+                    json::Value item = json::Value::Object();
+                    item.set("type", "function_call");
+                    item.set("call_id", call.get_string("id"));
+                    item.set("name", fn ? fn->get_string("name") : std::string());
+                    item.set("arguments", fn ? fn->get_string("arguments") : std::string());
+                    input.push(std::move(item));
+                }
+            }
+            continue;
+        }
+        // user
+        json::Value item = json::Value::Object();
+        item.set("role", "user");
+        if (content && content->is_string()) {
+            json::Value parts = json::Value::Array();
+            json::Value text = json::Value::Object();
+            text.set("type", "input_text");
+            text.set("text", content->as_string());
+            parts.push(std::move(text));
+            item.set("content", std::move(parts));
+        } else if (content && content->is_array()) {
+            json::Value parts = json::Value::Array();
+            for (const json::Value& part : content->items()) {
+                const std::string type = part.get_string("type");
+                if (type == "text") {
+                    json::Value text = json::Value::Object();
+                    text.set("type", "input_text");
+                    text.set("text", part.get_string("text"));
+                    parts.push(std::move(text));
+                } else if (type == "image_url") {
+                    const json::Value* image = part.find("image_url");
+                    json::Value block = json::Value::Object();
+                    block.set("type", "input_image");
+                    block.set("image_url", image ? image->get_string("url") : std::string());
+                    parts.push(std::move(block));
+                }
+            }
+            item.set("content", std::move(parts));
+        }
+        input.push(std::move(item));
+    }
+}
+
+bool DataUrl(const std::string& url, std::string& mime, std::string& data) {
+    if (url.rfind("data:", 0) != 0) return false;
+    const size_t comma = url.find(',');
+    if (comma == std::string::npos) return false;
+    const std::string header = url.substr(5, comma - 5);
+    const size_t semi = header.find(';');
+    mime = header.substr(0, semi);
+    if (semi == std::string::npos || header.substr(semi) != ";base64") return false;
+    data = url.substr(comma + 1);
+    return !mime.empty() && !data.empty();
+}
+
+// Gemini accepts a subset of JSON Schema: keep type/properties/items/required/
+// description/enum and drop the rest (additionalProperties, $schema, …).
+json::Value GeminiSchema(const json::Value& in) {
+    if (!in.is_object()) return in;
+    json::Value out = json::Value::Object();
+    for (const char* key : {"type", "description", "enum", "format", "nullable"}) {
+        if (const json::Value* v = in.find(key)) out.set(key, *v);
+    }
+    if (const json::Value* properties = in.find("properties"); properties && properties->is_object()) {
+        json::Value list = json::Value::Object();
+        for (const std::string& name : properties->keys()) {
+            if (const json::Value* v = properties->find(name)) list.set(name, GeminiSchema(*v));
+        }
+        out.set("properties", std::move(list));
+    }
+    if (const json::Value* items = in.find("items")) out.set("items", GeminiSchema(*items));
+    if (const json::Value* required = in.find("required"); required && required->is_array()) out.set("required", *required);
+    return out;
+}
+
+} // namespace
+
+std::string BuildResponsesRequestBody(std::string_view openai_body) {
+    json::Value src;
+    if (!json::Parse(openai_body, src) || !src.is_object()) return std::string(openai_body);
+    json::Value out = json::Value::Object();
+    out.set("model", src.get_string("model"));
+    out.set("stream", true);
+    out.set("store", false);
+    std::string instructions;
+    json::Value input = json::Value::Array();
+    AppendMessages(src.find("messages"), instructions, input);
+    if (!instructions.empty()) out.set("instructions", instructions);
+    out.set("input", std::move(input));
+    if (const json::Value* tools = src.find("tools"); tools && tools->is_array()) {
+        json::Value list = json::Value::Array();
+        for (const json::Value& tool : tools->items()) {
+            const json::Value* fn = tool.find("function");
+            if (!fn) continue;
+            json::Value flat = json::Value::Object();
+            flat.set("type", "function");
+            flat.set("name", fn->get_string("name"));
+            const std::string description = fn->get_string("description");
+            if (!description.empty()) flat.set("description", description);
+            if (const json::Value* parameters = fn->find("parameters")) flat.set("parameters", *parameters);
+            list.push(std::move(flat));
+        }
+        if (list.size() > 0) out.set("tools", std::move(list));
+    }
+    if (const json::Value* max = src.find("max_tokens")) {
+        int64_t n = 0;
+        if (max->get_int(n, 1, 2000000)) out.set("max_output_tokens", n);
+    }
+    // 思考: Responses takes reasoning.effort; a disabled DeepSeek thinking is
+    // the same as no reasoning.
+    if (const json::Value* effort = src.find("reasoning_effort"); effort && effort->is_string()) {
+        json::Value reasoning = json::Value::Object();
+        reasoning.set("effort", effort->as_string());
+        out.set("reasoning", std::move(reasoning));
+    } else if (const json::Value* thinking = src.find("thinking"); thinking && thinking->is_object()) {
+        if (thinking->get_string("type") == "disabled") {
+            json::Value reasoning = json::Value::Object();
+            reasoning.set("effort", "none");
+            out.set("reasoning", std::move(reasoning));
+        }
+    }
+    return json::Serialize(out);
+}
+
+std::string BuildGeminiRequestBody(std::string_view openai_body, std::string& model) {
+    json::Value src;
+    if (!json::Parse(openai_body, src) || !src.is_object()) return std::string(openai_body);
+    model = src.get_string("model");
+    json::Value out = json::Value::Object();
+    std::string system;
+    json::Value contents = json::Value::Array();
+    json::Value tool_parts = json::Value::Array();
+    // Gemini expects the answers to parallel calls in one user turn.
+    const auto flush_tools = [&] {
+        if (tool_parts.size() == 0) return;
+        json::Value entry = json::Value::Object();
+        entry.set("role", "user");
+        entry.set("parts", std::move(tool_parts));
+        contents.push(std::move(entry));
+        tool_parts = json::Value::Array();
+    };
+    std::map<std::string, std::string> call_names;
+    const json::Value* messages = src.find("messages");
+    if (messages && messages->is_array()) {
+        for (const json::Value& m : messages->items()) {
+            const std::string role = m.get_string("role");
+            const json::Value* content = m.find("content");
+            if (role == "system" || role == "developer") {
+                const std::string text = MessageText(content);
+                if (!text.empty()) {
+                    if (!system.empty()) system += "\n\n";
+                    system += text;
+                }
+                continue;
+            }
+            json::Value parts = json::Value::Array();
+            if (role == "tool") {
+                json::Value part = json::Value::Object();
+                json::Value response = json::Value::Object();
+                response.set("result", MessageText(content));
+                part.set("functionResponse", [&] {
+                    json::Value fn = json::Value::Object();
+                    const std::string id = m.get_string("tool_call_id");
+                    const auto at = call_names.find(id);
+                    fn.set("name", at == call_names.end() ? std::string("tool") : at->second);
+                    fn.set("response", response);
+                    return fn;
+                }());
+                parts.push(std::move(part));
+                for (const json::Value& p : parts.items()) tool_parts.push(p);
+                continue;
+            } else if (role == "assistant") {
+                const std::string text = MessageText(content);
+                if (!text.empty()) {
+                    json::Value part = json::Value::Object();
+                    part.set("text", text);
+                    parts.push(std::move(part));
+                }
+                if (const json::Value* calls = m.find("tool_calls"); calls && calls->is_array()) {
+                    for (const json::Value& call : calls->items()) {
+                        const json::Value* fn = call.find("function");
+                        if (!fn) continue;
+                        const std::string name = fn->get_string("name");
+                        call_names[call.get_string("id")] = name;
+                        json::Value args;
+                        if (!json::Parse(fn->get_string("arguments"), args) || !args.is_object())
+                            args = json::Value::Object();
+                        json::Value part = json::Value::Object();
+                        json::Value function_call = json::Value::Object();
+                        function_call.set("name", name);
+                        function_call.set("args", std::move(args));
+                        part.set("functionCall", std::move(function_call));
+                        parts.push(std::move(part));
+                    }
+                }
+            } else {
+                if (content && content->is_string()) {
+                    json::Value part = json::Value::Object();
+                    part.set("text", content->as_string());
+                    parts.push(std::move(part));
+                } else if (content && content->is_array()) {
+                    for (const json::Value& block : content->items()) {
+                        const std::string type = block.get_string("type");
+                        if (type == "text") {
+                            json::Value part = json::Value::Object();
+                            part.set("text", block.get_string("text"));
+                            parts.push(std::move(part));
+                        } else if (type == "image_url") {
+                            const json::Value* image = block.find("image_url");
+                            const std::string url = image ? image->get_string("url") : std::string();
+                            std::string mime, data;
+                            if (!DataUrl(url, mime, data)) continue;
+                            json::Value inline_data = json::Value::Object();
+                            inline_data.set("mimeType", mime);
+                            inline_data.set("data", data);
+                            json::Value part = json::Value::Object();
+                            part.set("inlineData", std::move(inline_data));
+                            parts.push(std::move(part));
+                        }
+                    }
+                }
+            }
+            if (parts.size() > 0) {
+                flush_tools();
+                json::Value entry = json::Value::Object();
+                entry.set("role", role == "assistant" ? "model" : "user");
+                entry.set("parts", std::move(parts));
+                contents.push(std::move(entry));
+            }
+        }
+        flush_tools();
+    }
+    if (!system.empty()) {
+        json::Value instruction = json::Value::Object();
+        json::Value parts = json::Value::Array();
+        json::Value text = json::Value::Object();
+        text.set("text", system);
+        parts.push(std::move(text));
+        instruction.set("parts", std::move(parts));
+        out.set("systemInstruction", std::move(instruction));
+    }
+    out.set("contents", std::move(contents));
+    if (const json::Value* tools = src.find("tools"); tools && tools->is_array()) {
+        json::Value declarations = json::Value::Array();
+        for (const json::Value& tool : tools->items()) {
+            const json::Value* fn = tool.find("function");
+            if (!fn) continue;
+            json::Value declaration = json::Value::Object();
+            declaration.set("name", fn->get_string("name"));
+            const std::string description = fn->get_string("description");
+            if (!description.empty()) declaration.set("description", description);
+            if (const json::Value* parameters = fn->find("parameters")) declaration.set("parameters", GeminiSchema(*parameters));
+            declarations.push(std::move(declaration));
+        }
+        if (declarations.size() > 0) {
+            json::Value list = json::Value::Array();
+            json::Value group = json::Value::Object();
+            group.set("functionDeclarations", std::move(declarations));
+            list.push(std::move(group));
+            out.set("tools", std::move(list));
+        }
+    }
+    if (const json::Value* max = src.find("max_tokens")) {
+        int64_t n = 0;
+        if (max->get_int(n, 1, 2000000)) {
+            json::Value config = json::Value::Object();
+            config.set("maxOutputTokens", n);
+            out.set("generationConfig", std::move(config));
+        }
+    }
+    return json::Serialize(out);
+}
+
 std::string BuildAnthropicRequestBody(std::string_view openai_body) {
     json::Value src;
     if (!json::Parse(openai_body, src) || !src.is_object()) return std::string(openai_body);
 
     json::Value out = json::Value::Object();
     out.set("model", src.get_string("model"));
-    out.set("max_tokens", 8192);
+    // A max output stated in ai.json (assistant.models[id].max_output) wins;
+    // otherwise the same 8192 this conversion has always sent.
+    int64_t max_tokens = 8192;
+    if (const json::Value* stated = src.find("max_tokens")) stated->get_int(max_tokens, 1, 2000000);
+    out.set("max_tokens", max_tokens);
     out.set("stream", src.get_bool("stream", true));
 
     // Extract system prompt into a cache_control block for Anthropic Prompt Caching.
@@ -767,6 +1181,185 @@ ModelEvent AnthropicSseState::BuildFinished() const {
         ev.tool_calls.push_back({b.id.empty() ? "toolu_" + std::to_string(i) : b.id, b.name,
                                  b.json_args.empty() ? "{}" : b.json_args});
     }
+    ev.prompt_tokens = prompt_tokens;
+    ev.completion_tokens = completion_tokens;
+    return ev;
+}
+
+bool ResponsesSseState::Feed(std::string_view data_json, std::vector<ModelEvent>& out_deltas) {
+    json::Value v;
+    if (!json::Parse(data_json, v) || !v.is_object()) return false;
+    const std::string type = v.get_string("type");
+    auto tool_for_item = [&](std::string_view id) -> ToolAcc* {
+        for (ToolAcc& tool : tools)
+            if (tool.item_id == id) return &tool;
+        return nullptr;
+    };
+    if (type == "response.output_text.delta") {
+        const std::string delta = v.get_string("delta");
+        if (!delta.empty()) {
+            content += delta;
+            ModelEvent ev;
+            ev.kind = ModelEvent::Kind::Content;
+            ev.text = delta;
+            out_deltas.push_back(std::move(ev));
+        }
+    } else if (type == "response.reasoning_summary_text.delta" || type == "response.reasoning_text.delta") {
+        const std::string delta = v.get_string("delta");
+        if (!delta.empty()) {
+            reasoning += delta;
+            ModelEvent ev;
+            ev.kind = ModelEvent::Kind::Reasoning;
+            ev.text = delta;
+            out_deltas.push_back(std::move(ev));
+        }
+    } else if (type == "response.output_item.added") {
+        const json::Value* item = v.find("item");
+        if (item && item->get_string("type") == "function_call") {
+            ToolAcc tool;
+            tool.item_id = item->get_string("id");
+            tool.call_id = item->get_string("call_id");
+            tool.name = item->get_string("name");
+            tool.arguments = item->get_string("arguments");
+            if (!tool.item_id.empty() && tool_for_item(tool.item_id)) {
+                // The same item announced twice: keep the newer fields.
+                ToolAcc* existing = tool_for_item(tool.item_id);
+                existing->call_id = tool.call_id;
+                existing->name = tool.name;
+                if (!tool.arguments.empty()) existing->arguments = tool.arguments;
+            } else {
+                tools.push_back(std::move(tool));
+            }
+        }
+    } else if (type == "response.function_call_arguments.delta") {
+        if (ToolAcc* tool = tool_for_item(v.get_string("item_id"))) tool->arguments += v.get_string("delta");
+    } else if (type == "response.output_item.done") {
+        const json::Value* item = v.find("item");
+        if (item && item->get_string("type") == "function_call") {
+            if (ToolAcc* tool = tool_for_item(item->get_string("id"))) {
+                if (!item->get_string("call_id").empty()) tool->call_id = item->get_string("call_id");
+                if (!item->get_string("name").empty()) tool->name = item->get_string("name");
+                if (!item->get_string("arguments").empty()) tool->arguments = item->get_string("arguments");
+            }
+        }
+    } else if (type == "response.completed" || type == "response.incomplete") {
+        const json::Value* response = v.find("response");
+        if (response) {
+            if (const json::Value* usage = response->find("usage")) {
+                int64_t n = 0;
+                if (usage->find("input_tokens") && usage->find("input_tokens")->get_int(n, 0)) prompt_tokens = n;
+                n = 0;
+                if (usage->find("output_tokens") && usage->find("output_tokens")->get_int(n, 0)) completion_tokens = n;
+            }
+            const std::string status = response->get_string("status");
+            if (type == "response.incomplete") finish_reason = "length";
+            else finish_reason = status.empty() ? "stop" : status;
+        }
+        completed = true;
+    } else if (type == "response.failed" || type == "error") {
+        failed = true;
+        finish_reason = "error";
+        const json::Value* error = v.find("error");
+        if (!error) {
+            const json::Value* response = v.find("response");
+            if (response) error = response->find("error");
+        }
+        if (error) {
+            error_type = error->get_string("code");
+            if (error_type.empty()) error_type = error->get_string("type");
+            error_message = error->get_string("message");
+        }
+    }
+    return true;
+}
+
+ModelEvent ResponsesSseState::BuildFinished() const {
+    ModelEvent ev;
+    ev.kind = ModelEvent::Kind::Finished;
+    ev.finish_reason = finish_reason.empty() ? "stop" : finish_reason;
+    ev.content = content;
+    ev.reasoning = reasoning;
+    for (size_t i = 0; i < tools.size(); ++i) {
+        const ToolAcc& tool = tools[i];
+        if (tool.name.empty()) continue;
+        ev.tool_calls.push_back({tool.call_id.empty() ? "call_" + std::to_string(i) : tool.call_id, tool.name,
+                                 tool.arguments.empty() ? "{}" : tool.arguments});
+    }
+    ev.prompt_tokens = prompt_tokens;
+    ev.completion_tokens = completion_tokens;
+    return ev;
+}
+
+bool GeminiSseState::Feed(std::string_view data_json, std::vector<ModelEvent>& out_deltas) {
+    json::Value v;
+    if (!json::Parse(data_json, v) || !v.is_object()) return false;
+    if (const json::Value* error = v.find("error"); error && error->is_object()) {
+        failed = true;
+        finish_reason = "error";
+        error_type = error->get_string("status");
+        if (error_type.empty()) error_type = error->get_string("code");
+        error_message = error->get_string("message");
+        return true;
+    }
+    if (const json::Value* usage = v.find("usageMetadata"); usage && usage->is_object()) {
+        int64_t n = 0;
+        if (usage->find("promptTokenCount") && usage->find("promptTokenCount")->get_int(n, 0)) prompt_tokens = n;
+        n = 0;
+        if (usage->find("candidatesTokenCount") && usage->find("candidatesTokenCount")->get_int(n, 0))
+            completion_tokens = n;
+    }
+    const json::Value* candidates = v.find("candidates");
+    if (!candidates || !candidates->is_array() || candidates->size() == 0) return true;
+    const json::Value& first = candidates->at(0);
+    if (const json::Value* content_value = first.find("content")) {
+        if (const json::Value* parts = content_value->find("parts"); parts && parts->is_array()) {
+            for (const json::Value& part : parts->items()) {
+                if (const json::Value* text = part.find("text"); text && text->is_string()) {
+                    const std::string delta = text->as_string();
+                    if (delta.empty()) continue;
+                    if (part.get_bool("thought")) {
+                        reasoning += delta;
+                        ModelEvent ev;
+                        ev.kind = ModelEvent::Kind::Reasoning;
+                        ev.text = delta;
+                        out_deltas.push_back(std::move(ev));
+                    } else {
+                        content += delta;
+                        ModelEvent ev;
+                        ev.kind = ModelEvent::Kind::Content;
+                        ev.text = delta;
+                        out_deltas.push_back(std::move(ev));
+                    }
+                }
+                if (const json::Value* call = part.find("functionCall"); call && call->is_object()) {
+                    ModelToolCall tool;
+                    tool.id = "call_" + std::to_string(tools.size());
+                    tool.name = call->get_string("name");
+                    if (const json::Value* args = call->find("args")) tool.arguments = json::Serialize(*args);
+                    if (tool.arguments.empty()) tool.arguments = "{}";
+                    if (!tool.name.empty()) tools.push_back(std::move(tool));
+                }
+            }
+        }
+    }
+    const std::string reason = first.get_string("finishReason");
+    if (!reason.empty()) {
+        stopped = true;
+        if (reason == "MAX_TOKENS") finish_reason = "length";
+        else if (reason == "SAFETY" || reason == "RECITATION" || reason == "PROHIBITED_CONTENT")
+            finish_reason = "content_filter";
+        else finish_reason = "stop";
+    }
+    return true;
+}
+
+ModelEvent GeminiSseState::BuildFinished() const {
+    ModelEvent ev;
+    ev.kind = ModelEvent::Kind::Finished;
+    ev.finish_reason = finish_reason.empty() ? "stop" : finish_reason;
+    ev.content = content;
+    ev.reasoning = reasoning;
+    ev.tool_calls = tools;
     ev.prompt_tokens = prompt_tokens;
     ev.completion_tokens = completion_tokens;
     return ev;
