@@ -5,7 +5,6 @@
 #include <functional>
 #include <string>
 #include <vector>
-#include <functional>
 
 namespace pulse::fs {
 
@@ -45,6 +44,8 @@ bool EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info = null
                          const RecycleProgress& progress = {});
 bool EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
                          const std::function<bool()>& cancelled);
+bool EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
+                         const std::function<bool()>& cancelled, bool query_incomplete);
 
 inline bool IsRecycleViewPath(const std::wstring& path) {
     return path == L"pulse:recycle";

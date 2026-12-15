@@ -5,7 +5,6 @@
 #include "../common/current_user_security.h"
 #include <shellapi.h>
 #include <algorithm>
-#include <cstring>
 #include <string_view>
 #include <vector>
 
@@ -79,8 +78,13 @@ uint64_t RecycledFolderBytes(const std::wstring& dir, int& budget, const std::fu
     return total;
 }
 
+struct RecyclePayloadAttrs {
+    DWORD flags;
+    uint64_t size;
+};
+
 static bool ReadRecycleIndexCancellable(const std::wstring& index_path, RecycleItem& out,
-    const std::function<bool()>& cancelled) {
+    const std::function<bool()>& cancelled, const RecyclePayloadAttrs* listed = nullptr) {
     if (cancelled && cancelled()) return false;
     out = {};
     const std::wstring name = FileNameOf(index_path);
@@ -100,16 +104,20 @@ static bool ReadRecycleIndexCancellable(const std::wstring& index_path, RecycleI
     const size_t slash = index_path.find_last_of(L'\\');
     out.content_path = (slash == std::wstring::npos)
         ? r_name : index_path.substr(0, slash + 1) + r_name;
-    WIN32_FILE_ATTRIBUTE_DATA attrs{};
-    if (!GetFileAttributesExW(out.content_path.c_str(), GetFileExInfoStandard, &attrs))
-        return false; // An orphan $I record is not a restorable recycle item.
-    out.is_dir = (attrs.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    RecyclePayloadAttrs attrs{};
+    if (listed) {
+        attrs = *listed;
+    } else {
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (!GetFileAttributesExW(out.content_path.c_str(), GetFileExInfoStandard, &data))
+            return false; // An orphan $I record is not a restorable recycle item.
+        attrs = {data.dwFileAttributes,
+            (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow};
+    }
+    out.is_dir = (attrs.flags & FILE_ATTRIBUTE_DIRECTORY) != 0;
     if (!out.is_dir && out.size == 0) {
-        ULARGE_INTEGER bytes;
-        bytes.HighPart = attrs.nFileSizeHigh;
-        bytes.LowPart = attrs.nFileSizeLow;
-        out.size = bytes.QuadPart;
-    } else if (out.is_dir && out.size == 0) {
+        out.size = attrs.size;
+    } else if (out.is_dir && out.size == 0 && !(attrs.flags & FILE_ATTRIBUTE_REPARSE_POINT)) {
         int budget = 20000;
         out.size = RecycledFolderBytes(out.content_path, budget, cancelled);
     }
@@ -120,93 +128,122 @@ bool ReadRecycleIndex(const std::wstring& index_path, RecycleItem& out) {
     return ReadRecycleIndexCancellable(index_path, out, {});
 }
 
-bool EnumerateRecycleBinAtRoot(const std::wstring& recycle_root, std::vector<DirEntry>& out,
-                               const RecycleProgress& progress) {
+namespace {
+
+enum class RootScan { Complete, Failed, Stopped };
+
+RootScan EnumerateRecycleBinAtRootImpl(const std::wstring& recycle_root, std::vector<DirEntry>& out,
+                                       const std::function<bool()>& cancelled,
+                                       const RecycleProgress& progress) {
     const std::wstring sid = CurrentUserSidString();
-    if (sid.empty()) return false; // Never fall back to scanning other users.
+    if (sid.empty()) return RootScan::Failed; // Never fall back to scanning other users.
     const std::wstring normalized = NormalizePath(recycle_root);
-    if (normalized.empty()) return false;
+    if (normalized.empty()) return RootScan::Failed;
     const std::wstring sid_dir = normalized + L"\\" + sid;
-    WIN32_FIND_DATAW index{};
-    HANDLE find = FindFirstFileW((sid_dir + L"\\$I*").c_str(), &index);
-    if (find == INVALID_HANDLE_VALUE) {
+    WIN32_FIND_DATAW data{};
+    struct FindOwner {
+        HANDLE value;
+        ~FindOwner() { if (value != INVALID_HANDLE_VALUE) FindClose(value); }
+    } find{FindFirstFileExW((sid_dir + L"\\$R*").c_str(), FindExInfoBasic, &data,
+                            FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH)};
+    if (find.value == INVALID_HANDLE_VALUE) {
         const DWORD error = GetLastError();
-        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+        // Missing directories are empty, not a read failure.
+        return (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            ? RootScan::Complete : RootScan::Failed;
     }
     size_t since_progress = 0;
+    // Start from live payloads. Their directory records already have the type
+    // and size; open the matching $I metadata just once. Neither orphan is a row.
     do {
-        if (index.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (cancelled && cancelled()) return RootScan::Stopped;
+        std::wstring index_name = data.cFileName;
+        if (index_name.size() < 3 || index_name[0] != L'$' ||
+            (index_name[1] != L'R' && index_name[1] != L'r')) continue;
+        index_name[1] = index_name[1] == L'R' ? L'I' : L'i';
+        const RecyclePayloadAttrs attrs{data.dwFileAttributes,
+            (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow};
         RecycleItem item;
-        if (ReadRecycleIndexCancellable(sid_dir + L"\\" + index.cFileName, item, {})) {
+        if (ReadRecycleIndexCancellable(sid_dir + L"\\" + index_name, item, cancelled, &attrs)) {
             out.push_back(ToDirEntry(item));
             // Reading $I records one by one is the slow part of a big bin; publish at
             // a steady item count so a caller can stream rows while the scan runs.
             if (++since_progress >= 256) {
                 since_progress = 0;
-                if (progress && !progress(out)) {
-                    FindClose(find);
-                    return false;
-                }
+                if (progress && !progress(out)) return RootScan::Stopped;
             }
         }
-    } while (FindNextFileW(find, &index));
+    } while (FindNextFileW(find.value, &data));
     const DWORD error = GetLastError();
-    FindClose(find);
-    return error == ERROR_NO_MORE_FILES;
+    if (cancelled && cancelled()) return RootScan::Stopped;
+    return error == ERROR_NO_MORE_FILES ? RootScan::Complete : RootScan::Failed;
 }
 
-bool EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
-                         const RecycleProgress& progress) {
+bool EnumerateRecycleBinImpl(std::vector<DirEntry>& out, RecycleBinInfo* info,
+                             const std::function<bool()>& cancelled,
+                             const RecycleProgress& progress, bool query_incomplete) {
     out.clear();
-    // The listing never blocks on SHQueryRecycleBinW: occupancy has its own query,
-    // and a big bin must show rows while it is still being read.
-    bool stopped = false;
-    const auto gate = [&](const std::vector<DirEntry>& gathered) {
-        if (!progress) return true;
-        if (progress(gathered)) return true;
-        stopped = true;
-        return false;
-    };
+    if (cancelled && cancelled()) { if (info) *info = {}; return false; }
+    if (info) *info = {};
     const DWORD drives = GetLogicalDrives();
     bool complete = drives != 0;
-    for (int i = 0; i < 26; ++i) {
+    bool stopped = false;
+    const auto gate = [&](const std::vector<DirEntry>& gathered) {
+        if (cancelled && cancelled()) { stopped = true; return false; }
+        if (progress && !progress(gathered)) { stopped = true; return false; }
+        return true;
+    };
+    for (int i = 0; i < 26 && !stopped; ++i) {
         if ((drives & (1u << i)) == 0) continue;
         wchar_t root[4] = { static_cast<wchar_t>(L'A' + i), L':', L'\\', 0 };
         const UINT type = GetDriveTypeW(root);
         if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE) continue;
         if (IsRemoteLikeDrive(root)) continue;  // cloud mount: no local bin to scan
         const std::wstring bin = NormalizePath(std::wstring(root) + L"$Recycle.Bin");
-        if (!EnumerateRecycleBinAtRoot(bin, out, gate)) {
-            // A stop request is not a read failure: hand the partial rows back now.
-            if (stopped) return false;
-            complete = false;
-        }
+        const RootScan scan = EnumerateRecycleBinAtRootImpl(bin, out, cancelled, gate);
+        if (scan == RootScan::Stopped) { stopped = true; break; }
+        if (scan == RootScan::Failed) complete = false;
     }
-    if (info) {
-        uint64_t enum_bytes = 0;
-        for (const auto& entry : out) enum_bytes += entry.size;
-        const uint64_t enum_items = out.size();
-        // Use the same live, current-user items as the list, including after clear.
-        // If a volume could not be read, leave Shell's occupancy in place instead.
-        if (complete) {
-            info->valid = true;
-            info->items = enum_items;
-            info->bytes = enum_bytes;
-        }
+    if (stopped || (cancelled && cancelled())) { out.clear(); if (info) *info = {}; return false; }
+    if (!info) return true;
+    // Only an incomplete listing needs Shell's all-volume occupancy query.
+    if (!complete) {
+        if (query_incomplete) QueryRecycleBinInfo(*info);
+        return true;
     }
+    uint64_t enum_bytes = 0;
+    for (const auto& entry : out) enum_bytes += entry.size;
+    info->valid = true;
+    info->items = out.size();
+    info->bytes = enum_bytes;
     return true;
+}
+
+} // namespace
+
+bool EnumerateRecycleBinAtRoot(const std::wstring& recycle_root, std::vector<DirEntry>& out,
+                               const RecycleProgress& progress) {
+    return EnumerateRecycleBinAtRootImpl(recycle_root, out, {}, progress) == RootScan::Complete;
 }
 
 bool EnumerateRecycleBinAtRoot(const std::wstring& recycle_root, std::vector<DirEntry>& out,
                                const std::function<bool()>& cancelled) {
-    return EnumerateRecycleBinAtRoot(recycle_root, out,
-        [&](const std::vector<DirEntry>&) { return !cancelled || !cancelled(); });
+    return EnumerateRecycleBinAtRootImpl(recycle_root, out, cancelled, {}) == RootScan::Complete;
+}
+
+bool EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
+                         const RecycleProgress& progress) {
+    return EnumerateRecycleBinImpl(out, info, {}, progress, false);
 }
 
 bool EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
                          const std::function<bool()>& cancelled) {
-    return EnumerateRecycleBin(out, info,
-        [&](const std::vector<DirEntry>&) { return !cancelled || !cancelled(); });
+    return EnumerateRecycleBinImpl(out, info, cancelled, {}, true);
+}
+
+bool EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
+                         const std::function<bool()>& cancelled, bool query_incomplete) {
+    return EnumerateRecycleBinImpl(out, info, cancelled, {}, query_incomplete);
 }
 
 } // namespace pulse::fs

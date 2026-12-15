@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <limits>
 
 namespace pulse::ops {
 
@@ -30,6 +31,8 @@ public:
         samples_.clear();
         samples_.push_back({ tick, amount });
         eta_speed_ = 0.0;
+        seconds_per_unit_ = 0.0;
+        progress_tick_ = tick;
         eta_seconds_ = 0;
         last_rate_tick_ = tick;
         last_eta_tick_ = tick;
@@ -37,14 +40,20 @@ public:
     }
 
     void Observe(ULONGLONG tick, uint64_t amount, uint64_t total_amount) {
-        if (samples_.empty() || amount < samples_.back().amount) {
+        if (samples_.empty() || tick < samples_.back().tick || amount < samples_.back().amount) {
             Reset(tick, amount);
             return;
         }
 
+        if (amount >= total_amount) eta_seconds_ = 0;
         if (tick - samples_.back().tick < kMinimumSampleMs && amount < total_amount)
             return;
 
+        if (amount > samples_.back().amount) progress_tick_ = tick;
+        else if (tick - progress_tick_ >= kEtaWindowMs) {
+            Reset(tick, amount);
+            return;
+        }
         if (tick == samples_.back().tick) {
             samples_.back().amount = amount;
         } else {
@@ -81,38 +90,33 @@ public:
             eta_seconds_ = 0;
             return;
         }
-        if (eta_seconds_ != 0 && tick - last_eta_tick_ < 1000) return;
 
-        // The first seconds start cold (file cache, a slow first file): the
-        // 4 s window and the smoothing both remember that, and the estimate
-        // read several times too long. While settling, estimate from the
-        // last second alone and follow it; after that, smooth as before.
-        const bool settling = first_eta_tick_ == 0 || tick - first_eta_tick_ < kSettleMs;
-        double eta_speed = eta_speed_;
-        if (settling) {
-            size_t from = samples_.size() - 1;
-            while (from > 0 && samples_[from].tick + kRecentMs > tick) --from;
-            const ULONGLONG recent_span = tick - samples_[from].tick;
-            if (recent_span > 0 && amount > samples_[from].amount)
-                eta_speed = static_cast<double>(amount - samples_[from].amount) * 1000.0
-                    / static_cast<double>(recent_span);
+        // Smooth the cost of one unit. Blending rounded countdowns repeatedly
+        // charges time for work already done, even at a perfectly steady rate.
+        if (!eta_seconds_ || tick - last_eta_tick_ >= 1000) {
+            // Follow the most recent second during cold start.
+            const bool settling = first_eta_tick_ == 0 || tick - first_eta_tick_ < kSettleMs;
+            double eta_speed = eta_speed_;
+            if (settling) {
+                size_t from = samples_.size() - 1;
+                while (from > 0 && tick - samples_[from].tick < kRecentMs) --from;
+                const ULONGLONG recent_span = tick - samples_[from].tick;
+                if (recent_span > 0 && amount > samples_[from].amount) {
+                    const double recent = static_cast<double>(amount - samples_[from].amount) * 1000.0
+                        / static_cast<double>(recent_span);
+                    if (recent > eta_floor_) eta_speed = recent;
+                }
+            }
+            const double cost = 1.0 / eta_speed;
+            if (!eta_seconds_ || settling) seconds_per_unit_ = cost;
+            else seconds_per_unit_ += (cost > seconds_per_unit_ ? 0.45 : 0.20) * (cost - seconds_per_unit_);
+            if (!first_eta_tick_) first_eta_tick_ = tick;
+            last_eta_tick_ = tick;
         }
-        if (eta_speed <= eta_floor_) eta_speed = eta_speed_;
-        const double raw_eta = static_cast<double>(total_amount - amount) / eta_speed;
-        if (eta_seconds_ == 0) {
-            eta_seconds_ = (std::max)(uint64_t{ 1 },
-                static_cast<uint64_t>(std::ceil(raw_eta)));
-            if (first_eta_tick_ == 0) first_eta_tick_ = tick;
-        } else {
-            // React faster to a slowdown than to a transient speed-up.
-            const double alpha = settling ? 1.0
-                : raw_eta > static_cast<double>(eta_seconds_) ? 0.45 : 0.20;
-            const double blended = static_cast<double>(eta_seconds_)
-                + alpha * (raw_eta - static_cast<double>(eta_seconds_));
-            eta_seconds_ = (std::max)(uint64_t{ 1 },
-                static_cast<uint64_t>(std::llround(blended)));
-        }
-        last_eta_tick_ = tick;
+        const double remaining = static_cast<double>(total_amount - amount) * seconds_per_unit_;
+        constexpr uint64_t maximum = (std::numeric_limits<uint64_t>::max)();
+        eta_seconds_ = remaining >= static_cast<double>(maximum) ? maximum
+            : (std::max)(uint64_t{1}, static_cast<uint64_t>(std::ceil(remaining)));
     }
 
     // Live readout at `now`: the average over the display window, and zero once
@@ -160,6 +164,8 @@ private:
     std::deque<Sample> samples_;
     double eta_floor_ = 1.0;
     double eta_speed_ = 0.0;  // long window + smoothing, ETA only
+    double seconds_per_unit_ = 0.0;
+    ULONGLONG progress_tick_ = 0;
     uint64_t eta_seconds_ = 0;
     ULONGLONG last_rate_tick_ = 0;
     ULONGLONG last_eta_tick_ = 0;

@@ -10,13 +10,20 @@ void SetIntegrationWriteHookForTesting(IntegrationWriteHook hook);
 #endif
 
 
-enum class ShellIntegrationKind { Folders, WinE, ThisPc, Directory, Drive, RecycleBin };
+enum class ShellIntegrationKind { Folders, WinE, ThisPc, Directory, Drive, RecycleBin, DirectoryExplore };
 
 // Uses HKCU (redirectable with RegOverridePredefKey in isolated tests).
 // A false restore result can mean that legacy registrations had no exact
 // backup: matching Pulse overrides are removed, unrelated values stay put.
-bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, bool on);
+bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, bool on,
+                           bool compatibility_upgrade = false);
 bool MigrateLegacyWinECommand(const std::wstring& exe);
+// Only for a selected, inactive scope. Returns true only when a matching
+// pre-marker registration of this executable was repaired.
+bool ReconcileLegacyNamespaceOpen(ShellIntegrationKind kind, const std::wstring& exe);
+// Only fills an entirely unclaimed explore verb for an already active
+// Drive/open in a selected profile scope; changed signals a shell notification.
+bool MigrateDriveExplore(const std::wstring& exe, bool folder_scope, bool& changed);
 bool ReadShellIntegration(ShellIntegrationKind kind, const std::wstring& exe);
 bool HasShellIntegrationOwnership(ShellIntegrationKind kind, const std::wstring& exe);
 // Exact pre-snapshot orphan signature, used by startup migration and explicit
@@ -30,6 +37,9 @@ bool RepairLegacyShellIntegrationResidue();
 // Returns true when something was released (the caller refreshes the shell;
 // a missing or foreign key is a no-op).
 bool ReleaseStaleFolderAssociation(const std::wstring& exe);
+// Best-effort once-per-profile upgrade for an already-enabled folder takeover.
+// No automatic retries or reassignment of an existing/changed Explore verb.
+bool ReconcileFolderExploreOnce(const std::wstring& exe);
 bool PrepareShellIntegrationUpgrade(ShellIntegrationKind kind, const std::wstring& exe);
 // Installer only: the selected group was owned immediately before the old
 // uninstaller ran. Missing values may have been removed by that old uninstaller.
