@@ -175,11 +175,9 @@ ui::ThemePanelState ThemePanelStateFor(const AppState& s) {
     const ui::ThemePalette* active = ui::ActiveThemePalette();
     const D2D1_COLOR_F settings_accent = SettingsAccent(p, dark);
     // 主题包: Pulse's colors, then each installed theme in its own colors.
-    const auto themes = InstalledThemes();
-    std::vector<ui::ThemePanelCard> pack_cards;
-    pack_cards.push_back(CardFrom(ui::MakeThemeWith(dark, settings_accent, nullptr), l10n::Get(Sid::ThemePackBuiltin),
-                                  l10n::Get(Sid::ThemeFlyBuiltin), l10n::Get(Sid::SetupModeStandard), active == nullptr));
-    for (const auto& theme : themes) {
+    st.cards.push_back(CardFrom(ui::MakeThemeWith(dark, settings_accent, nullptr), l10n::Get(Sid::ThemePackBuiltin),
+                                l10n::Get(Sid::ThemeFlyBuiltin), l10n::Get(Sid::SetupModeStandard), active == nullptr));
+    for (const auto& theme : InstalledThemes()) {
         const auto palette = ThemePaletteFrom(*theme.theme, theme.key);
         // A light or dark theme previews in the look it switches to; a system one in the current look.
         const bool own_dark = theme.theme->base == extensions::ManifestThemeBase::Dark ? true
@@ -190,24 +188,9 @@ ui::ThemePanelState ThemePanelStateFor(const AppState& s) {
             if (const auto* manifest = extensions::PackageManifest(theme.package))
                 for (const auto& layout : manifest->layouts)
                     if (layout.id == theme.theme->layout) note = Localized(layout.name);
-        pack_cards.push_back(CardFrom(ui::MakeThemeWith(own_dark, accent, palette.get()), theme.name,
-                                      ThemeCardDetail(theme), note,
-                                      active && active->key == theme.key));
-    }
-    if (themes.empty()) {
-        // Without theme packs this tab is the three-way theme mode switch, so
-        // follow-system / light / dark stay one click away instead of hiding in 微调.
-        st.cards.push_back(CardFrom(ui::MakeThemeWith(false, settings_accent, nullptr),
-                                    l10n::Get(Sid::SettingsThemeLight), l10n::Get(Sid::ThemeFlyBuiltin),
-                                    std::wstring(), p.theme_mode == 1));
-        st.cards.push_back(CardFrom(ui::MakeThemeWith(true, settings_accent, nullptr),
-                                    l10n::Get(Sid::SettingsThemeDark), l10n::Get(Sid::ThemeFlyBuiltin),
-                                    std::wstring(), p.theme_mode == 2));
-        st.cards.push_back(CardFrom(ui::MakeThemeWith(dark, settings_accent, nullptr),
-                                    l10n::Get(Sid::SettingsThemeSystem), l10n::Get(Sid::ThemeFlyBothLooks),
-                                    std::wstring(), p.theme_mode != 1 && p.theme_mode != 2));
-    } else {
-        st.cards = pack_cards;
+        st.cards.push_back(CardFrom(ui::MakeThemeWith(own_dark, accent, palette.get()), theme.name,
+                                    ThemeCardDetail(theme), note,
+                                    active && active->key == theme.key));
     }
     // 深浅 / 材质 / 字号.
     st.tune[0] = p.theme_mode == 1 ? 0 : p.theme_mode == 2 ? 1 : 2;
@@ -222,14 +205,15 @@ ui::ThemePanelState ThemePanelStateFor(const AppState& s) {
     st.tune[ui::kTuneFont] = p.ui_font_scale <= 90 ? 0 : p.ui_font_scale == 100 ? 1 : p.ui_font_scale == 112 ? 2 : -1;
     st.tune[ui::kTuneIcons] = *look.icon_two_tone ? 0 : 1;
     st.icon_stroke = ui::NormalizeLookIconStroke(*look.icon_stroke);
-    // 组合: 颜色 as the pack cards, 命令图标 from the same packs, then 文件图标 and 布局.
-    for (const auto& card : pack_cards)
+    // 组合: 颜色 as the cards, 命令图标 from the same packs, then 文件图标 and 布局.
+    for (const auto& card : st.cards)
         st.mix[0].push_back({card.name, true, card.accent, card.selected});
     const std::wstring command_icons = !p.ui_command_icons.empty() ? p.ui_command_icons
         : active ? active->key : std::wstring(L"pulse");
-    for (size_t i = 0; i < pack_cards.size(); ++i) {
+    const auto themes = InstalledThemes();
+    for (size_t i = 0; i < st.cards.size(); ++i) {
         const bool on = i == 0 ? command_icons == L"pulse" : i - 1 < themes.size() && themes[i - 1].key == command_icons;
-        st.mix[1].push_back({pack_cards[i].name, true, pack_cards[i].accent, on});
+        st.mix[1].push_back({st.cards[i].name, true, st.cards[i].accent, on});
     }
     st.mix[2].push_back({l10n::Get(Sid::IconThemeBuiltin), false, {}, p.ui_icon_theme.empty()});
     for (const auto& icons : InstalledIconThemes())
@@ -268,15 +252,8 @@ void ToggleThemePanel(AppState& s, const POINT* anchor) {
     cb.on_theme_tab = [&s](int tab) { s.themePanelTab = tab; RefreshThemePanel(s); };
     cb.on_theme_card = [&s](int card) {
         const auto themes = InstalledThemes();
-        if (themes.empty()) {
-            // No packs: the cards are the three theme modes (light, dark, system).
-            static constexpr int modes[] = {1, 2, 0};
-            if (card >= 0 && card < 3) SetThemeMode(s, modes[card]);
-        } else if (card == 0) {
-            AskApplyThemePack(s, L"");
-        } else if (card > 0 && card <= static_cast<int>(themes.size())) {
-            AskApplyThemePack(s, themes[static_cast<size_t>(card - 1)].key);
-        }
+        if (card == 0) AskApplyThemePack(s, L"");
+        else if (card > 0 && card <= static_cast<int>(themes.size())) AskApplyThemePack(s, themes[static_cast<size_t>(card - 1)].key);
         RefreshThemePanel(s);
     };
     cb.on_tune = [&s](int row, int value) { Tune(s, row, value); RefreshThemePanel(s); };
