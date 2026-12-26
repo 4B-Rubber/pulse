@@ -6,9 +6,11 @@
 
 为 Windows 打造的文件管理器：多窗格与可恢复工作区、索引与拼音搜索、丰富预览、照片墙、标签与别名、可预览的批量重命名，以及先给方案、由你确认的 Pulse 助手。
 
-[下载最新版](https://github.com/jimmgreen/pulse/releases/latest) · [1.0.60 更新说明](docs/releases/1.0.60.md) · [历史版本](https://github.com/jimmgreen/pulse/releases) · [反馈问题](https://github.com/jimmgreen/pulse/issues) · [English](README.en.md)
+**[打开介绍网站，在线体验](https://jimmgreen.github.io/pulse/)**
 
-> 当前源码版本为 **1.0.60**，可下载版本以 Releases 为准。支持 Windows 10/11 x64，另提供 Windows 8.1 x64 兼容版。界面支持简体中文、繁體中文和 English。
+[下载最新版](https://github.com/jimmgreen/pulse/releases/latest) · [1.0.59 更新说明](docs/releases/1.0.59.md) · [历史版本](https://github.com/jimmgreen/pulse/releases) · [反馈问题](https://github.com/jimmgreen/pulse/issues) · [English](README.en.md)
+
+> 当前源码版本为 **1.0.59**，可下载版本以 Releases 为准。支持 Windows 10/11 x64，另提供 Windows 8.1 x64 兼容版。界面支持简体中文、繁體中文和 English。
 
 ![Pulse 深色主题与照片墙](docs/images/1.0.59/hero.png)
 
@@ -140,12 +142,12 @@ Ctrl+Shift+F 打开高级搜索；Ctrl+Shift+K 打开命令面板，记不住某
 
 **打开 / 保存对话框接管仍为实验性功能**：在受支持的程序中使用 Pulse 的文件选择界面，不支持的场景保留原生界面，不保证兼容所有程序。
 
-### Extensions / 原生插件 SDK（开发预览）
+### Extensions / 原生插件 SDK 1.0.0
 
-提供 **Windows x64、C++20 源码 SDK，当前为 SDK preview 3**，覆盖命令、界面、预览、后台任务、设置页与文件服务等接口。
+用 [我的工作台](docs/extensions-native-platform.md) 创建自己的命令、快捷键、侧栏和停靠面板，调用 Pulse 的内置操作和设置。也可以通过插件扩展搜索、预览、文件列表、选区、双栏、文件操作和后台任务。纯主题、图标和布局包可直接使用声明式清单。
 
-- **尚非稳定 SDK / ABI 1.0**：接口和预览号仍可能变化，升级后可能需要重新编译插件。
-- 本次提供 SDK 源码、示例与文档，不附带预编译插件包。示例需自行构建、准备依赖并显式安装、启用。
+- **Windows x64、MSVC、C++20**。SDK 1.0.0 Release 使用标记 0。配套宿主也接受已审查的 Preview 3。核心入口和 12 个宿主服务冻结，22 个可选服务要按版本探测并提供回退。
+- SDK ZIP 提供头文件、示例源码、模板、工具和文档。宿主与可直接安装的插件包单独提供。使用原生插件前要显式安装并启用。
 - **不是安全沙箱**：原生 DLL 与 Pulse 同进程、同系统权限运行。仅使用可信代码，签名或哈希校验不等于代码安全审查。
 - 升级或回退已加载的插件后，需要重启 Pulse；旧 7-Zip 下载增强包不会自动转换为插件。
 
@@ -187,7 +189,7 @@ pwsh ./scripts/build_release_ci.ps1 -Channel win81 -BuildDir build-ci-win81
 
 ## 文档与反馈
 
-[更新说明](docs/releases/1.0.60.md) · [Windows 兼容性](docs/windows-compatibility.md) · [索引存储与迁移](docs/index-migration.md) · [AI 与 MCP](docs/ai-pack.md) · [原生扩展文档](docs/extensions-index.md) · [问题反馈](https://github.com/jimmgreen/pulse/issues)
+[更新说明](docs/releases/1.0.59.md) · [Windows 兼容性](docs/windows-compatibility.md) · [索引存储与迁移](docs/index-migration.md) · [AI 与 MCP](docs/ai-pack.md) · [原生扩展文档](docs/extensions-index.md) · [问题反馈](https://github.com/jimmgreen/pulse/issues)
 
 反馈请附上 Pulse / Windows 版本、复现步骤及必要截图或诊断信息；分享前移除密钥和私人文件内容。
 
